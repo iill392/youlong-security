@@ -198,4 +198,4 @@ app/build/outputs/apk/release/
 ---
 
 **Copyright (C) 2026 游龙**  
-自有代码适用 Apache License 2.0；第三方组件版权归各自作者所有。
+自有代码适用 AGPL 3.0 ；第三方组件版权归各自作者所有。
