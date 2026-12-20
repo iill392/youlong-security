@@ -1,5 +1,7 @@
 package com.youlong.hd;
 
+import android.Manifest;
+import android.annotation.SuppressLint;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
@@ -14,6 +16,7 @@ import android.util.Log;
 
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
+import androidx.core.content.ContextCompat;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -300,8 +303,16 @@ public final class VirusAutoScanner {
      * 不再启动 VirusAlertActivity（那个“检测到高风险应用 / 立即卸载 / 稍后处理”
      * 弹窗与 ProtectService 的自动拦截冲突）；这里只发普通高优先级通知。
      */
+    @SuppressLint("MissingPermission") // 已在方法内检查 Android 13+ POST_NOTIFICATIONS，并捕获 SecurityException。
     public static void showNotificationOnly(Context ctx, String title, String text) {
         try {
+            // Android 13+ 通知是运行时权限：未授权时直接跳过，避免构建一条永远无法展示的通知。
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                    && ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+                Log.i(TAG, "未授予通知权限，跳过自动拦截通知");
+                return;
+            }
             ensureChannel(ctx);
             Intent intent = new Intent(ctx, MainActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
@@ -321,6 +332,8 @@ public final class VirusAutoScanner {
                     .setAutoCancel(true)
                     .setTimeoutAfter(60000L);
             NotificationManagerCompat.from(ctx).notify(7999, b.build());
+        } catch (SecurityException se) {
+            Log.w(TAG, "缺少通知权限，跳过自动拦截通知", se);
         } catch (Throwable tr) {
             Log.w(TAG, "发自动拦截通知失败", tr);
         }
