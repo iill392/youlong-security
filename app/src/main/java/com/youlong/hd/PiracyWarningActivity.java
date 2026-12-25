@@ -118,7 +118,7 @@ public class PiracyWarningActivity extends Activity {
 
         
         TextView msgView = new TextView(this);
-        msgView.setText("\u4F60\u4F7F\u7528\u7684\u8F6F\u4EF6\u4E3A\u76D7\u7248\uFF0C\u8BF7\u901A\u8FC7\u5B98\u65B9\u6E20\u9053\u4E0B\u8F7D\uFF1A\n\n\u5B98\u7F511\uFF1Ayoulong.pages.dev\n\u5B98\u7F512\uFF1Ahttps://iill392.github.io/download-youlong");
+        msgView.setText("你使用的软件为盗版，请通过官方渠道下载。");
         msgView.setTextSize(17);
         msgView.setTextColor(0xFFFFFFFF);
         msgView.setGravity(Gravity.CENTER);

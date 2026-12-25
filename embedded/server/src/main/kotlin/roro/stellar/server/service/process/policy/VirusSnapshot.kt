@@ -1,11 +1,11 @@
 // ==========================================================================
 // 游龙安全护盾 —— 新增文件（非上游 Stellar 文件）
 // --------------------------------------------------------------------------
-// 「病毒特征库」服务端快照（对应 yl-tool-data/virus-db-README.md §4.3）。
+// 内容特征快照
 //
-// 宿主 App 拉取并解析 `virus-db.json` / `virus-db-rules.json` 后，会把一份
+// 宿主 App 处理运行时内容数据后，会把一份
 // 精简快照写到：
-//     /data/local/tmp/stellar_guard/virus_db.json
+//     /data/local/tmp/stellar_guard/content_snapshot.json
 // 服务端按文件 mtime 缓存加载，用于两件事：
 //   1) 会话发起者证书命中（强信号，action=block → 直接拒绝）；
 //   2) stdin 脚本命中行为规则（token/regex + 权重；block 规则或累计 ≥60 → 拒绝）。
@@ -83,10 +83,10 @@ object VirusSnapshot {
     private val LOGGER = Logger("StellarVirusDb")
 
     /** 与宿主 App 约定的快照路径（管理器经 Binder 写入，服务端原子 rename，0644）。 */
-    private val FILE = File("/data/local/tmp/stellar_guard/virus_db.json")
+    private val FILE = File("/data/local/tmp/stellar_guard/content_snapshot.json")
 
     /** 与宿主 App 的 VirusContentDb.SNAPSHOT_SCHEMA 一致。 */
-    private const val SNAPSHOT_SCHEMA = "youlong/virus-db/snapshot/1"
+    private const val SNAPSHOT_SCHEMA = "youlong/content/snapshot/1"
 
     /** 快照文件上限：超过就当作不可用，避免每次 precheck 解析超大文件。 */
     private const val MAX_FILE_BYTES = 2L * 1024 * 1024

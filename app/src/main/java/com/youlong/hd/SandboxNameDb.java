@@ -19,8 +19,7 @@ import java.util.Locale;
 
 
 final class SandboxNameDb {
-    private static final String URL =
-            "https://yl-tool-data.pages.dev/geji.json";
+    private static final String URL = "";
     private static final String PREFS = "shield_prefs";
     private static final String KEY = "sandbox_danger_names";
     private static final String KEY_AT = "sandbox_danger_names_at";
@@ -42,7 +41,7 @@ final class SandboxNameDb {
     }
 
     static void refreshAsync(Context c) {
-        if (c == null || loading) return;
+        if (c == null || loading || URL.isEmpty()) return;
         final Context app = c.getApplicationContext();
         if (app == null) return;
         loading = true;

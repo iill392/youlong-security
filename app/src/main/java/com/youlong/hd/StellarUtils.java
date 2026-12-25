@@ -249,7 +249,7 @@ public class StellarUtils {
             return false;
         }
         try {
-            return Stellar.INSTANCE.writePolicyFile("virus_db.json", json);
+            return Stellar.INSTANCE.writePolicyFile("content_snapshot.json", json);
         } catch (Throwable tr) {
             Log.w(TAG, "推送特征库快照失败", tr);
             return false;

@@ -31,8 +31,7 @@ import java.util.Set;
 final class AdbPortDb {
 
     private static final String TAG = "AdbPortDb";
-    private static final String URL =
-            "https://yl-tool-data.pages.dev/duankou.json";
+    private static final String URL = "";
     private static final String PREFS = "shield_prefs";
     private static final String KEY = "adb_extra_ports";
     private static final String KEY_AT = "adb_extra_ports_at";
@@ -130,6 +129,7 @@ final class AdbPortDb {
     }
 
     private static void fetchAndSave(Context app) {
+        if (URL.isEmpty()) return;
         HttpURLConnection conn = null;
         try {
             URL url = new URL(URL);

@@ -26,14 +26,14 @@ object PolicyStore {
     private val LOGGER = Logger("StellarPolicyStore")
 
     /** 允许管理器写入的文件名白名单（防止变成任意文件写入口）。 */
-    private val ALLOWED_FILES = setOf("virus_db.json", "command_whitelist.txt")
+    private val ALLOWED_FILES = setOf("content_snapshot.json", "command_whitelist.txt")
 
     /** 与服务端 CommandWhitelist 约定的包名格式（每行一个包名）。 */
     private val PACKAGE_NAME = Regex("^[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+$")
     private const val MAX_WHITELIST_LINES = 1000
 
     /** 与宿主 App 的 VirusContentDb.SNAPSHOT_SCHEMA 保持一致。 */
-    private const val SNAPSHOT_SCHEMA = "youlong/virus-db/snapshot/1"
+    private const val SNAPSHOT_SCHEMA = "youlong/content/snapshot/1"
 
     /** 单个快照上限：防止被塞入超大文件，拖慢每次 precheck 的解析。 */
     private const val MAX_CHARS = 2 * 1024 * 1024
@@ -41,7 +41,7 @@ object PolicyStore {
     /**
      * 写入病毒库快照。
      *
-     * 落盘方式：先写 `virus_db.json.tmp` → chmod → rename 覆盖目标文件。
+     * 落盘方式：先写 `content_snapshot.json.tmp` → chmod → rename 覆盖目标文件。
      * 同目录 rename 在 Linux 上是原子的，读取方不会看到写了一半的 JSON。
      *
      * 权限用 0644：快照内容来自公开 CDN（证书/规则，不含密钥）；0644 可以让

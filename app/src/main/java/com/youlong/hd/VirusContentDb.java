@@ -108,13 +108,13 @@ public final class VirusContentDb {
     private static final String K_ERROR = "last_error";
 
     
-    private static final String FILE_DB = "virus-db.json";
-    private static final String FILE_RULES = "virus-db-rules.json";
+    private static final String FILE_DB = "content.dat";
+    private static final String FILE_RULES = "content-rules.dat";
 
     
-    public static final String SNAPSHOT_SCHEMA = "youlong/virus-db/snapshot/1";
+    public static final String SNAPSHOT_SCHEMA = "youlong/content/snapshot/1";
     
-    public static final String SNAPSHOT_PATH = "/data/local/tmp/stellar_guard/virus_db.json";
+    public static final String SNAPSHOT_PATH = "/data/local/tmp/stellar_guard/content_snapshot.json";
 
     
     public static final int CLEAN = 0;
@@ -1170,7 +1170,7 @@ public final class VirusContentDb {
         if (d == null || d.isEmpty()) {
             
             d = new Db();
-            d.schema = "youlong/virus-db/builtin/1";
+            d.schema = "youlong/content/builtin/1";
             d.version = "builtin-locker-1";
             addBuiltinTokens(d);
         }
@@ -1641,7 +1641,7 @@ public final class VirusContentDb {
                 }
             }
         } catch (Throwable tr) {
-            Log.w(TAG, "virus-db.json 解析失败", tr);
+            Log.w(TAG, "内容数据解析失败", tr);
             return null;
         }
 
@@ -1651,12 +1651,12 @@ public final class VirusContentDb {
         
         
         
-        if (d.schema.isEmpty() || !d.schema.startsWith("youlong/virus-db/")) {
-            Log.w(TAG, "virus-db.json schema 不合法，拒绝使用: " + d.schema);
+        if (d.schema.isEmpty() || !d.schema.startsWith("youlong/content/")) {
+            Log.w(TAG, "内容数据 schema 不合法，拒绝使用: " + d.schema);
             return null;
         }
         if (d.version.isEmpty() || d.isEmpty()) {
-            Log.w(TAG, "virus-db.json 缺少 version/families，按解析失败处理");
+            Log.w(TAG, "内容数据缺少 version/families，按解析失败处理");
             return null;
         }
 
@@ -1674,7 +1674,7 @@ public final class VirusContentDb {
                     }
                 }
             } catch (Throwable tr) {
-                Log.w(TAG, "virus-db-rules.json 解析失败", tr);
+                Log.w(TAG, "规则数据解析失败", tr);
                 return null;
             }
         }

@@ -312,6 +312,11 @@ public final class VirusDb {
     public static void refreshNow(Context ctx) {
         loadFromCache(ctx);
         final Data old = cache;
+        if (SERVER_HOST_D.isEmpty()) {
+            serverReachable = false;
+            lastError = "未配置数据源";
+            return;
+        }
 
         refreshing = true;
         lastAttempt = System.currentTimeMillis();
