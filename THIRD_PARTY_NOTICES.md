@@ -2,7 +2,7 @@
 
 ## 版权与独立性声明 / Copyright & Independence
 
-- **游龙安全护盾**自有代码、界面与文档：Copyright (C) 2026 游龙，Apache License 2.0。
+- **游龙安全护盾**自有代码、界面与文档：Copyright (C) 2026 游龙，GNU AGPL-3.0（附加条款见根目录 `LICENSE`）。
 - 本产品的内置特权框架**基于 Stellar 修改而来**。Stellar / Stellar-API：
   Copyright (C) roro2239 / RoRo Studio，修改部分适用 MPL-2.0。
 - 经 Stellar 内含的 Shizuku / Shizuku-API：Copyright (C) RikkaApps，
@@ -42,7 +42,7 @@
 * 本产品对 MPL 覆盖代码履行的核心义务是：**随产品提供这些文件的源码**。
   本产品的 `embedded/`（Stellar 的 Kotlin 源码）与
   `app/src/main/cpp/stellar/`（Stellar 的原生源码）就是这些源码，随仓库分发。
-* 本产品**未**包含任何 GPL / LGPL / AGPL 许可的代码。
+* 本产品自有代码采用 GNU AGPL-3.0；第三方组件仍分别适用其原始许可证。
 * 未删改任何版权与许可声明；每一处改动都在被改动的文件顶部有显著的中文
   修改说明注释，并逐条汇总在根目录 `NOTICE` 中。
 

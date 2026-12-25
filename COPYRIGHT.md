@@ -17,7 +17,7 @@ Copyright (C) 2026 YouLong. All rights reserved, except for third-party componen
 | Stellar / Stellar-API | https://github.com/roro2239/Stellar | Mozilla Public License 2.0（修改部分） | Copyright (C) roro2239 / RoRo Studio |
 | Shizuku / Shizuku-API | https://github.com/RikkaApps/Shizuku | Apache License 2.0 | Copyright (C) RikkaApps |
 | AOSP adb 协议实现 | https://android.googlesource.com/platform/packages/modules/adb | Apache License 2.0 | Copyright (C) The Android Open Source Project |
-| 游龙安全护盾自有代码、界面、文档 | 本产品 | Apache License 2.0（自有部分） | Copyright (C) 2026 游龙 |
+| 游龙安全护盾自有代码、界面、文档 | 本产品 | GNU Affero General Public License v3.0（附加条款见 LICENSE） | Copyright (C) 2026 游龙 |
 
 **重要声明：**
 
@@ -32,7 +32,7 @@ Copyright (C) 2026 YouLong. All rights reserved, except for third-party componen
 
 ## 2. 许可证适用
 
-- 本产品**自有代码、界面与文档**：Apache License 2.0，全文见 `LICENSE` / `LICENSES/Apache-2.0.txt`；
+- 本产品**自有代码、界面与文档**：GNU Affero General Public License v3.0（AGPL-3.0），全文及英文附加条款见 `LICENSE`，原始全文见 `LICENSES/AGPL-3.0.txt`；
 - **Stellar 修改部分**：Mozilla Public License 2.0，全文见 `LICENSES/MPL-2.0.txt`；
 - **Stellar 内含的 Shizuku 原始代码**：Apache License 2.0，版权归 RikkaApps；
 - 其他第三方组件：见 `THIRD_PARTY_NOTICES.md` 与 `NOTICE`。
@@ -89,7 +89,8 @@ MPL-2.0 第 3.1 / 3.2 条要求以可执行形式分发时向接收者提供 Sou
 
 | 文件 | 内容 |
 |---|---|
-| `LICENSE` | 本产品自有部分 Apache License 2.0 全文 |
+| `LICENSE` | GNU AGPL-3.0 全文及英文附加条款 |
+| `LICENSES/AGPL-3.0.txt` | GNU AGPL-3.0 原始全文 |
 | `LICENSES/Apache-2.0.txt` | Apache License 2.0 全文 |
 | `LICENSES/MPL-2.0.txt` | Mozilla Public License 2.0 全文 |
 | `NOTICE` | 上游署名、逐文件修改清单、源码获取方式 |

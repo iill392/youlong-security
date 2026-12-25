@@ -1,7 +1,10 @@
 游龙安全护盾 (YouLong Security Shield)
 Copyright (C) 2026 游龙
 
-本项目自有代码、界面与文档采用 Apache License 2.0。
+本项目自有代码、界面与文档采用 GNU Affero General Public License v3.0（AGPL-3.0）。
+AGPL-3.0 全文与依据第 7 条作出的英文附加条款见根目录 LICENSE；原始 AGPL-3.0
+全文同时见 LICENSES/AGPL-3.0.txt。
+
 内置特权框架基于 Stellar（Copyright (C) roro2239 / RoRo Studio，修改部分 MPL-2.0），
 并包含经 Stellar 使用的 Shizuku / Shizuku-API（Copyright (C) RikkaApps，Apache-2.0）
 及其他第三方组件；详见 THIRD_PARTY_NOTICES.md、COPYRIGHT.md 与 LICENSES/。
