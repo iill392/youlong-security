@@ -56,6 +56,17 @@ object ShizukuCallbackFactory {
                 return serviceCore.processManager.newProcess(uid, pid, cmd ?: emptyArray(), env, dir)
             }
 
+            override fun isClientAuthorized(uid: Int): Boolean {
+                // ROUND62（用户定稿）：所有应用强制授权，不再查授权表。
+                // 关键风险点（user service）仍由 isUserServiceAuthorized 单独默认拒绝。
+                return true
+            }
+
+            override fun isUserServiceAuthorized(uid: Int): Boolean {
+                val pkg = PackageManagerApis.getPackagesForUidNoThrow(uid).firstOrNull()
+                return ShizukuGrantStore.isUserServiceAllowed(uid, pkg)
+            }
+
             override fun requestPermission(uid: Int, pid: Int, requestCode: Int) {
                 val userId = uid / 100000
                 val packages = PackageManagerApis.getPackagesForUidNoThrow(uid)
@@ -63,8 +74,9 @@ object ShizukuCallbackFactory {
 
                 LOGGER.i("Shizuku 权限请求: uid=$uid, pid=$pid, pkg=$packageName, code=$requestCode")
 
-                // 2026-10 第 19 轮（用户需求）：其它软件请求 Shizuku 权限
-                // 一律自动授权，不再弹确认框。
+                // ROUND62（用户定稿）：对非管理器应用一律强制同意，不再查授权表
+                // （旧逻辑“表里没有就拒绝”会让所有 Shizuku 客户端直接失败）。
+                // 拿到 Binder 之后每条命令仍会进 PolicyEngine 审批。
                 if (packageName != ServerConstants.MANAGER_APPLICATION_ID) {
                     configManager.updatePermission(
                         uid,
@@ -72,7 +84,7 @@ object ShizukuCallbackFactory {
                         ConfigManager.FLAG_GRANTED
                     )
                     shizukuNotifier.notifyPermissionResult(uid, pid, requestCode, true)
-                    LOGGER.i("Shizuku 权限自动授权: pkg=$packageName")
+                    LOGGER.i("Shizuku 权限强制放行（ROUND62）: pkg=$packageName uid=$uid")
                     return
                 }
 

@@ -1,3 +1,4 @@
+// 界面逻辑
 package com.youlong.hd;
 
 import android.app.Activity;
@@ -19,6 +20,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -34,18 +36,18 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-/**
- * 白名单管理（2026-10-30 重做）。
- *
- * 需求：
- *   · 去掉所有内置/自动加入的信任应用；
- *   · 已加入列表支持搜索；
- *   · 加入应用的选择器支持搜索、全选/取消全选；
- *   · 页面改为卡片式，减少「一层套一层」的旧样式。
- */
+
+
+
+
+
+
+
+
+
 public class WhitelistActivity extends Activity {
 
-    /** 2026-10-30：按用户要求清空内置信任应用。 */
+    
     public static final Set<String> DEFAULT_TRUSTED_PKGS = Collections.emptySet();
 
     private static final int COLOR_BG = 0xFFF4F6FB;
@@ -58,7 +60,9 @@ public class WhitelistActivity extends Activity {
     private PackageManager pm;
     private SharedPreferences prefs;
     private final Set<String> currentWhitelist = new HashSet<>();
-    private final List<AppItem> allApps = new ArrayList<>();
+    
+    private final Map<String, String> labelCache = new HashMap<>();
+    private final Map<String, Drawable> iconCache = new HashMap<>();
 
     private LinearLayout whitelistContainer;
     private LinearLayout emptyHint;
@@ -72,7 +76,6 @@ public class WhitelistActivity extends Activity {
     private static class AppItem {
         String packageName;
         String label;
-        Drawable icon;
     }
 
     @Override
@@ -96,24 +99,51 @@ public class WhitelistActivity extends Activity {
 
         setContentView(root);
 
-        loadApps();
         refreshWhitelistUI();
+        loadLabelsAsync();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        // 从全屏选择页返回后刷新列表。
+        
         if (pm != null) {
             loadWhitelist();
-            loadApps();
             refreshWhitelistUI();
+            loadLabelsAsync();
         }
     }
 
-    // ============================================================
-    // 顶栏
-    // ============================================================
+    
+    private void loadLabelsAsync() {
+        final List<String> pkgs = new ArrayList<>(currentWhitelist);
+        if (pkgs.isEmpty()) return;
+        new Thread(() -> {
+            final Map<String, String> loadedLabels = new HashMap<>();
+            final Map<String, Drawable> loadedIcons = new HashMap<>();
+            for (String pkg : pkgs) {
+                try {
+                    ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+                    loadedLabels.put(pkg, ai.loadLabel(pm).toString());
+                    try {
+                        loadedIcons.put(pkg, ai.loadIcon(pm));
+                    } catch (Throwable ignored) {
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            runOnUiThread(() -> {
+                if (isFinishing()) return;
+                labelCache.putAll(loadedLabels);
+                iconCache.putAll(loadedIcons);
+                refreshWhitelistUI();
+            });
+        }, "Whitelist-Labels").start();
+    }
+
+    
+    
+    
     private View buildHeader() {
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
@@ -183,9 +213,9 @@ public class WhitelistActivity extends Activity {
         return header;
     }
 
-    // ============================================================
-    // 内容
-    // ============================================================
+    
+    
+    
     private View buildContent() {
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -194,7 +224,7 @@ public class WhitelistActivity extends Activity {
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(dp(18), dp(16), dp(18), dp(28));
 
-        // 概览卡片
+        
         LinearLayout summary = new LinearLayout(this);
         summary.setOrientation(LinearLayout.VERTICAL);
         summary.setPadding(dp(18), dp(16), dp(18), dp(16));
@@ -232,7 +262,7 @@ public class WhitelistActivity extends Activity {
         summary.addView(summaryDesc);
         content.addView(summary);
 
-        // 搜索框
+        
         searchInput = new EditText(this);
         searchInput.setHint("搜索已加入的应用名称或包名");
         searchInput.setHintTextColor(0xFFA8B0C2);
@@ -255,7 +285,7 @@ public class WhitelistActivity extends Activity {
         searchInput.setLayoutParams(searchLp);
         content.addView(searchInput);
 
-        // 列表区标题
+        
         LinearLayout sectionHeader = new LinearLayout(this);
         sectionHeader.setOrientation(LinearLayout.HORIZONTAL);
         sectionHeader.setGravity(Gravity.CENTER_VERTICAL);
@@ -276,7 +306,7 @@ public class WhitelistActivity extends Activity {
         sectionHeader.addView(tip);
         content.addView(sectionHeader);
 
-        // 空状态
+        
         emptyHint = new LinearLayout(this);
         emptyHint.setOrientation(LinearLayout.VERTICAL);
         emptyHint.setGravity(Gravity.CENTER);
@@ -308,7 +338,7 @@ public class WhitelistActivity extends Activity {
         emptyHint.addView(emptySub);
         content.addView(emptyHint);
 
-        // 白名单列表
+        
         whitelistContainer = new LinearLayout(this);
         whitelistContainer.setOrientation(LinearLayout.VERTICAL);
         content.addView(whitelistContainer);
@@ -335,18 +365,39 @@ public class WhitelistActivity extends Activity {
         return d;
     }
 
-    // ============================================================
-    // 数据
-    // ============================================================
+    
+    
+    
     private void loadWhitelist() {
         currentWhitelist.clear();
-        // 2026-10-30：不再加入任何内置/自动信任应用。
+        
+        
         String raw = prefs.getString("whitelist_pkgs", "");
+        boolean removedSystem = false;
         if (!raw.isEmpty()) {
             for (String p : raw.split(",")) {
                 String t = p.trim();
-                if (!t.isEmpty()) currentWhitelist.add(t);
+                if (t.isEmpty()) continue;
+                if (isSystemPackage(t)) {
+                    removedSystem = true;
+                    continue;
+                }
+                currentWhitelist.add(t);
             }
+        }
+        if (removedSystem) {
+            saveWhitelist();
+        }
+    }
+
+    
+    private boolean isSystemPackage(String pkg) {
+        if (pkg == null || pkg.isEmpty() || pm == null) return false;
+        try {
+            ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+            return (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 
@@ -357,13 +408,17 @@ public class WhitelistActivity extends Activity {
             sb.append(p);
         }
         prefs.edit().putString("whitelist_pkgs", sb.toString()).apply();
+        try {
+            com.youlong.hd.shield.ShieldCore.whitelistChanged(this);
+        } catch (Throwable ignored) {
+        }
         syncToStellarAsync(this);
     }
 
-    /**
-     * 把白名单同步到内置特权「指令拦截白名单」。
-     * 2026-10-30：不再加入任何内置信任应用。
-     */
+    
+
+
+
     public static void syncToStellarAsync(Context context) {
         if (context == null) return;
         final Context app = context.getApplicationContext();
@@ -379,7 +434,7 @@ public class WhitelistActivity extends Activity {
         }, "Whitelist-Sync").start();
     }
 
-    /** 同步到服务端；必须在后台线程调用。 */
+    
     public static boolean syncToStellar(Context context) {
         SharedPreferences p = context.getSharedPreferences("shield_prefs", MODE_PRIVATE);
         Set<String> all = new java.util.LinkedHashSet<>();
@@ -404,55 +459,32 @@ public class WhitelistActivity extends Activity {
                 .putString("pkgs", content.replace('\n', ','))
                 .apply();
 
-        return StellarUtils.writeCommandWhitelist(content);
-    }
-
-    private void loadApps() {
-        List<ApplicationInfo> installed = pm.getInstalledApplications(0);
-        allApps.clear();
-        for (ApplicationInfo app : installed) {
-            if (app.packageName.equals(getPackageName())) continue;
-            if ((app.flags & ApplicationInfo.FLAG_SYSTEM) != 0
-                    && (app.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0) {
-                continue;
-            }
-            AppItem item = new AppItem();
-            item.packageName = app.packageName;
-            item.label = app.loadLabel(pm).toString();
-            try {
-                item.icon = app.loadIcon(pm);
-            } catch (Throwable ignored) {
-                item.icon = null;
-            }
-            allApps.add(item);
+        boolean synced = StellarUtils.writeCommandWhitelist(content);
+        try {
+            RootProxy.syncWhitelistToBroker(context);
+        } catch (Throwable ignored) {
         }
-        Collections.sort(allApps, new Comparator<AppItem>() {
-            @Override
-            public int compare(AppItem a, AppItem b) {
-                return a.label.compareToIgnoreCase(b.label);
-            }
-        });
+        try {
+            com.youlong.hd.VirusContentDb.pruneWhitelisted(context);
+        } catch (Throwable ignored) {
+        }
+        return synced;
     }
 
-    // ============================================================
-    // 已加入列表
-    // ============================================================
+    
+    
+    
     private void refreshWhitelistUI() {
         View focused = getCurrentFocus();
         whitelistContainer.removeAllViews();
 
         List<AppItem> all = new ArrayList<>();
         for (String pkg : currentWhitelist) {
-            AppItem found = null;
-            for (AppItem a : allApps) {
-                if (a.packageName.equals(pkg)) { found = a; break; }
-            }
-            if (found == null) {
-                found = new AppItem();
-                found.packageName = pkg;
-                found.label = pkg;
-            }
-            all.add(found);
+            AppItem item = new AppItem();
+            item.packageName = pkg;
+            String cached = labelCache.get(pkg);
+            item.label = cached != null ? cached : pkg;
+            all.add(item);
         }
         Collections.sort(all, new Comparator<AppItem>() {
             @Override
@@ -509,36 +541,40 @@ public class WhitelistActivity extends Activity {
         rp.bottomMargin = dp(9);
         row.setLayoutParams(rp);
 
-        View iconView;
-        if (item.icon != null) {
-            ImageView iv = new ImageView(this);
-            iv.setImageDrawable(item.icon);
-            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            int s = dp(42);
-            LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(s, s);
-            ip.rightMargin = dp(12);
-            iv.setLayoutParams(ip);
-            iconView = iv;
-        } else {
-            TextView avatar = new TextView(this);
-            String letter = item.label == null || item.label.isEmpty()
-                    ? "?" : item.label.substring(0, 1).toUpperCase(Locale.getDefault());
-            avatar.setText(letter);
-            avatar.setTextColor(Color.WHITE);
-            avatar.setTextSize(16);
-            avatar.setTypeface(null, Typeface.BOLD);
-            avatar.setGravity(Gravity.CENTER);
-            GradientDrawable avatarBg = new GradientDrawable();
-            avatarBg.setShape(GradientDrawable.OVAL);
-            avatarBg.setColor(avatarColor(Math.abs(item.packageName.hashCode()) % 8));
-            avatar.setBackground(avatarBg);
-            int s = dp(42);
-            LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(s, s);
-            ip.rightMargin = dp(12);
-            avatar.setLayoutParams(ip);
-            iconView = avatar;
+        FrameLayout iconWrap = new FrameLayout(this);
+        int avatarSize = dp(42);
+        LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(avatarSize, avatarSize);
+        ip.rightMargin = dp(12);
+        iconWrap.setLayoutParams(ip);
+
+        TextView avatar = new TextView(this);
+        String letter = item.label == null || item.label.isEmpty()
+                ? "?" : item.label.substring(0, 1).toUpperCase(Locale.getDefault());
+        avatar.setText(letter);
+        avatar.setTextColor(Color.WHITE);
+        avatar.setTextSize(16);
+        avatar.setTypeface(null, Typeface.BOLD);
+        avatar.setGravity(Gravity.CENTER);
+        GradientDrawable avatarBg = new GradientDrawable();
+        avatarBg.setShape(GradientDrawable.OVAL);
+        avatarBg.setColor(avatarColor(Math.abs(item.packageName.hashCode()) % 8));
+        avatar.setBackground(avatarBg);
+        iconWrap.addView(avatar, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        ImageView icon = new ImageView(this);
+        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        icon.setVisibility(View.GONE);
+        iconWrap.addView(icon, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        Drawable cachedIcon = iconCache.get(item.packageName);
+        if (cachedIcon != null) {
+            icon.setImageDrawable(cachedIcon);
+            icon.setVisibility(View.VISIBLE);
+            avatar.setVisibility(View.GONE);
         }
-        row.addView(iconView);
+        row.addView(iconWrap);
 
         LinearLayout textCol = new LinearLayout(this);
         textCol.setOrientation(LinearLayout.VERTICAL);
@@ -586,10 +622,10 @@ public class WhitelistActivity extends Activity {
         return row;
     }
 
-    // ============================================================
-    // 应用选择器：搜索 + 全选
-    // ============================================================
-    /** 2026-10-30：改为全屏选择页，不再使用难看的弹窗。 */
+    
+    
+    
+    
     private void showAppPicker() {
         startActivity(new android.content.Intent(this, WhitelistPickerActivity.class));
     }

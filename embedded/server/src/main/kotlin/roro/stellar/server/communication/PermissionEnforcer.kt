@@ -31,7 +31,10 @@ class PermissionEnforcer(
         val clientRecord = clientManager.findClient(caller.uid, caller.pid) ?: return false
 
         if (StellarApiConstants.isRuntimePermission(permission)) {
-            return clientRecord.allowedMap[permission] == true
+            // ROUND62（用户定稿）：未记录 = 强制允许；只有显式 false 才拒绝。
+            // 这样新 attach 的应用不需要先“被授权”才能执行命令，
+            // 命令本身仍会进 PolicyEngine 审批（危险命令照样拦）。
+            return clientRecord.allowedMap[permission] != false
         }
 
         return configManager.find(caller.uid)?.permissions?.get(permission) == ConfigManager.FLAG_GRANTED
@@ -59,7 +62,7 @@ class PermissionEnforcer(
             throw SecurityException(msg)
         }
 
-        if (clientRecord.allowedMap[permission] != true) {
+        if (clientRecord.allowedMap[permission] == false) {
             val msg = "Permission Denial: $func from pid=${caller.pid}, uid=${caller.uid} requires permission $permission"
             LOGGER.w(msg)
             throw SecurityException(msg)

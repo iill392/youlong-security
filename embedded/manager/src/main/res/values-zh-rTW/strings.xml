@@ -335,6 +335,7 @@
     <string name="wireless_debugging_pairing_channel">無線偵錯配對</string>
     <string name="pairing_alert_channel">配對提醒</string>
     <string name="searching_pairing_service">正在搜尋配對服務</string>
+    <string name="searching_pairing_port">正在掃描連接埠</string>
     <string name="pairing_success">配對成功</string>
     <string name="searching_connect_service">正在搜尋連線服務...</string>
     <string name="pairing_failed_retrying">配對失敗，正在重試...</string>

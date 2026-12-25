@@ -25,12 +25,12 @@ object AdbStarter {
      * 此前先 tcpip 切端口，部分 ROM 上新端口 adbd 未完成授权/重连，
      * 启动命令发不进去，最终表现为“等待服务启动超时”。
      */
-    suspend fun startAdb(host: String, port: Int, maxRetries: Int = 5): Boolean {
+    suspend fun startAdb(host: String, port: Int, maxRetries: Int = 5, forceRestart: Boolean = false): Boolean {
         val key = AdbKey(PreferenceAdbKeyStore(StellarSettings.getPreferences()), "youlong")
         val (shouldChange, newPort) = AdbWirelessHelper().shouldChangePort(port)
 
         // 1. 先使用当前已授权端口启动
-        if (startAt(host, port, key, maxRetries)) {
+        if (startAt(host, port, key, maxRetries, forceRestart)) {
             // 2. 服务起来后再切换自定义端口；失败也不影响已启动的服务
             if (shouldChange && newPort > 0) {
                 switchPortBestEffort(host, port, newPort, key)
@@ -41,7 +41,7 @@ object AdbStarter {
         // 3. 当前端口确实无法启动时，才尝试切换端口后再启动
         if (shouldChange && newPort in 1..65535) {
             switchPortBestEffort(host, port, newPort, key)
-            if (startAt(host, newPort, key, maxRetries)) {
+            if (startAt(host, newPort, key, maxRetries, forceRestart)) {
                 return true
             }
         }
@@ -52,13 +52,19 @@ object AdbStarter {
         host: String,
         port: Int,
         key: AdbKey,
-        maxRetries: Int
+        maxRetries: Int,
+        forceRestart: Boolean
     ): Boolean {
+        val command = if (forceRestart) {
+            Starter.detachedWirelessDebuggingCommandRestart
+        } else {
+            Starter.detachedWirelessDebuggingCommand
+        }
         repeat(maxRetries) { attempt ->
             try {
                 AdbClient(host, port, key).use { client ->
                     client.connect()
-                    client.shellCommand(Starter.detachedWirelessDebuggingCommand) { /* consume output */ }
+                    client.shellCommand(command) { /* consume output */ }
                 }
                 return true
             } catch (_: java.io.EOFException) {

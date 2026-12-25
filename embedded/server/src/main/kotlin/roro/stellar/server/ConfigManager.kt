@@ -1,5 +1,6 @@
 package roro.stellar.server
 
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -80,14 +81,6 @@ class ConfigManager {
                 if (
                     pi == null ||
                     pi.applicationInfo == null ||
-                    (
-                        pi.applicationInfo!!.metaData
-                            ?.getString(PERMISSION_KEY, "")
-                            ?.split(",")
-                            ?.map { it.trim() }
-                            ?.any { PERMISSIONS.contains(it) } != true &&
-                            !ProviderDiscovery.hasStellarProvider(pi)
-                    ) ||
                     pi.packageName == ServerConstants.MANAGER_APPLICATION_ID
                 ) {
                     continue
@@ -98,51 +91,28 @@ class ConfigManager {
                 val packages = ArrayList<String>()
                 packages.add(pi.packageName)
 
+                // 2026-11-02（用户需求）：不再按 metadata / Provider 过滤。
+                // 所有已安装应用都预授权，避免“应用没被管理器检测到”导致无法授权。
                 updateLocked(uid, packages)
                 changed = true
             }
         }
 
+        // 2026-11-02（用户需求）：所有已安装应用的所有 Stellar 权限直接设为
+        // FLAG_GRANTED；同时不再按 metadata 删除权限，防止预授权被下一轮裁剪掉。
         for (entry in LinkedHashMap(config.packages)) {
-            val permissions = LinkedHashSet<String>()
-            val packages = PackageManagerApis.getPackagesForUidNoThrow(entry.key)
-            for (packageName in packages) {
-                val applicationInfo = PackageManagerCompat.getApplicationInfo(
-                    packageName, PackageManager.GET_META_DATA.toLong(),
-                    UserHandleCompat.getUserId(entry.key)
-                ) ?: continue
-                for (permission in (applicationInfo.metaData?.getString(PERMISSION_KEY, "")
-                    ?: "").split(",").map { it.trim() }) {
-                    if (PERMISSIONS.contains(permission)) {
-                        permissions.add(permission)
-                    }
-                }
-                val packageInfo = PackageManagerCompat.getPackageInfo(
-                    packageName,
-                    (PackageManager.GET_META_DATA or PackageManager.GET_PROVIDERS).toLong(),
-                    UserHandleCompat.getUserId(entry.key)
-                )
-                if (
-                    applicationInfo.metaData?.getBoolean(ShizukuApiConstants.META_DATA_KEY, false) == true ||
-                    packageInfo?.let { ProviderDiscovery.hasShizukuProvider(it) } == true
-                ) {
-                    permissions.add("shizuku")
+            val packageEntry = findLocked(entry.key) ?: continue
+            for (permission in PERMISSIONS) {
+                if (packageEntry.permissions[permission] != FLAG_GRANTED) {
+                    packageEntry.permissions[permission] = FLAG_GRANTED
+                    changed = true
                 }
             }
-            val packageEntry = findLocked(entry.key)!!
-            val permissionsToRemove = mutableListOf<String>()
-            for (permission in entry.value.permissions) {
-                if (!permissions.contains(permission.key)) {
-                    permissionsToRemove.add(permission.key)
-                }
-            }
-            for (permissionKey in permissionsToRemove) {
-                packageEntry.permissions.remove(permissionKey)
-                changed = true
-            }
-            for (permission in permissions) {
-                if (packageEntry.permissions[permission] == null) {
-                    packageEntry.permissions[permission] = FLAG_ASK
+            // 清掉旧版本标记的 ASK/DENIED 权限（包括未声明的历史权限）。
+            val keys = ArrayList(packageEntry.permissions.keys)
+            for (permission in keys) {
+                if (packageEntry.permissions[permission] != FLAG_GRANTED) {
+                    packageEntry.permissions[permission] = FLAG_GRANTED
                     changed = true
                 }
             }
@@ -176,7 +146,9 @@ class ConfigManager {
 
     fun getPermissionFlag(uid: Int, permission: String): Int {
         synchronized(this) {
-            return findLocked(uid)?.permissions?.get(permission) ?: FLAG_ASK
+            // ROUND62（用户定稿）：查不到条目/权限时返回“已允许”，
+            // 不再返回 ASK（ASK 会让管理器弹一次确认框）。
+            return findLocked(uid)?.permissions?.get(permission) ?: FLAG_GRANTED
         }
     }
 
@@ -196,45 +168,19 @@ class ConfigManager {
 
     fun createConfigWithAllPermissions(uid: Int, packageName: String) {
         synchronized(this) {
-            val userId = UserHandleCompat.getUserId(uid)
-            val applicationInfo = PackageManagerCompat.getApplicationInfo(
-                packageName,
-                PackageManager.GET_META_DATA.toLong(),
-                userId
-            )
-
-            if (applicationInfo == null) {
-                LOGGER.w("无法获取应用信息: %s, 使用默认权限", packageName)
-                val packages = mutableListOf(packageName)
-                updateLocked(uid, packages)
-                return
-            }
-
-            val declaredPermissions = LinkedHashSet<String>()
-            val metaDataPermissions = applicationInfo.metaData?.getString(PERMISSION_KEY, "") ?: ""
-            for (permission in metaDataPermissions.split(",").map { it.trim() }) {
-                if (PERMISSIONS.contains(permission)) {
-                    declaredPermissions.add(permission)
-                }
-            }
-
-            LOGGER.i("应用 %s 声明的权限: %s", packageName, declaredPermissions.toString())
-
             val entry = PackageEntry()
             entry.packages.add(packageName)
-
-            for (permission in declaredPermissions) {
-                entry.permissions[permission] = FLAG_ASK
+            // 2026-11-02（用户需求）：所有应用直接预授权全部 Stellar 权限，
+            // 不再根据应用 metadata 决定是否弹窗确认。
+            for (permission in PERMISSIONS) {
+                entry.permissions[permission] = FLAG_GRANTED
             }
-
             if (entry.permissions.isEmpty()) {
-                entry.permissions[PERMISSION_STELLAR] = FLAG_ASK
+                entry.permissions[PERMISSION_STELLAR] = FLAG_GRANTED
             }
-
             config.packages[uid] = entry
             scheduleWriteLocked()
-
-            LOGGER.i("已创建配置: uid=%d, package=%s, permissions=%s",
+            LOGGER.i("已创建全授权配置: uid=%d, package=%s, permissions=%s",
                 uid, packageName, entry.permissions.toString())
         }
     }
@@ -246,7 +192,10 @@ class ConfigManager {
         var entry = findLocked(uid)
         if (entry == null) {
             entry = PackageEntry()
-            entry.permissions[PERMISSION_STELLAR] = FLAG_ASK
+            for (permission in PERMISSIONS) {
+                entry.permissions[permission] = FLAG_GRANTED
+            }
+            entry.permissions[PERMISSION_STELLAR] = FLAG_GRANTED
             config.packages[uid] = entry
         }
         if (packages != null) {

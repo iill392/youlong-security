@@ -248,6 +248,17 @@ object CommandInterceptor {
      * @param callerPackage 调用方包名（由 uid 反查得到）
      * @param isManager     调用方是否就是管理器（本应用自己）
      */
+    /** 2026-12-04：只认游龙自己生成的受控临时脚本，绝不放开整个 /data/local/tmp。 */
+    private fun isOwnTrustedScript(flat: String): Boolean {
+        val m = Regex("""^(?:/system/bin/)?sh\s+['"]?(/data/(?:adb/youlong|local/tmp/youlong|user/0/com\.youlong\.hd|data/com\.youlong\.hd)/[^\s'"]+\.sh)['"]?$""")
+            .matchEntire(flat.trim()) ?: return false
+        val p = m.groupValues[1]
+        return p.matches(Regex("""^/data/adb/youlong/tmp/yl_\d+\.sh$""")) ||
+                p.matches(Regex("""^/data/local/tmp/youlong/(?:\.yl_tmp_|tmp/yl_)\d+\.sh$""")) ||
+                p.matches(Regex("""^/data/(?:user/0|data)/com\.youlong\.hd/.+\.sh$""")) ||
+                p == "/data/adb/service.d/stellar.sh"
+    }
+
     fun inspect(cmd: Array<String?>, callerPackage: String?, isManager: Boolean): InterceptDecision {
         // 管理器自己（本应用）不受拦截约束 —— 它执行的就是本产品的正常功能
         if (isManager) return InterceptDecision.Allow
@@ -266,36 +277,18 @@ object CommandInterceptor {
 
         val who = callerPackage ?: "未知应用"
 
-        // 2026-10-31（用户需求）：无论是否白名单，针对游龙自身/工具/系统设置/
-        // SystemUI 的卸载、冻结、强停、kill 一律硬拦截。
-        val hardBlock = HardBlockRules.detect(flat)
-        if (hardBlock != null) {
-            LOGGER.w("硬拦截危险命令: caller=%s, reason=%s, cmd=%s", who, hardBlock, flat)
-            return InterceptDecision.Block(
-                reason = hardBlock,
-                riskLevel = "critical",
-                analysis = "极高风险：$hardBlock，已直接阻止（白名单也不放行）。"
-            )
-        }
-
-        // 2026-10-18：指令拦截白名单。白名单应用仍然逐条询问，但不再自动
-        // 阻止「加密/编码」命令；含 youlong 的命令不受白名单影响，仍然拦截。
-        val whitelisted = CommandWhitelist.contains(callerPackage)
-        val encrypted = looksEncryptedOrEncoded(flat)
-
-        // 2026-10-31（用户需求）：白名单应用执行普通命令不再逐条询问。
-        if (whitelisted) {
-            LOGGER.i("指令白名单应用免确认放行: caller=%s, cmd=%s", who, flat)
+        // 指令白名单无条件放行，必须先于 youlong 关键词和所有危险规则。
+        if (CommandWhitelist.contains(callerPackage)) {
+            LOGGER.i("白名单应用无条件放行: caller=%s, cmd=%s", who, flat)
             return InterceptDecision.Allow
         }
-
-        // ---- 规则 1：youlong 关键字 / 加密（编码）命令 → 直接阻止 ----------
-        // 2026-10 第 19 轮（用户需求）：
-        //   · 命令里出现 youlong（不区分大小写）→ 自动阻止；
-        //   · 命令疑似经过 Base64/Hex/OpenSSL/GPG 等加密或编码 → 自动阻止。
-        // 2026-10-18：白名单应用只豁免「加密命令」的自动阻止，youlong 仍拦截。
         val lower = flat.lowercase()
-        if (lower.contains("youlong")) {
+        // 2026-12-04：游龙自身受控临时脚本（RootProxy 生成）直接放行。
+        if (isOwnTrustedScript(flat)) {
+            LOGGER.i("放行游龙自身受控脚本: caller=%s, cmd=%s", who, flat)
+            return InterceptDecision.Allow
+        }
+        if (lower.contains("youlong") || flat.contains("游龙")) {
             LOGGER.w("拦截含 youlong 的命令: caller=%s, cmd=%s", who, flat)
             return InterceptDecision.Block(
                 reason = "执行含 youlong 的命令",
@@ -303,7 +296,28 @@ object CommandInterceptor {
                 analysis = "极高风险：命令包含 youlong，可能针对本产品或配套应用，已直接阻止。"
             )
         }
-        if (!whitelisted && encrypted) {
+        // 2026-10-31（用户需求）：非白名单应用，针对游龙自身/工具/系统设置/
+        // SystemUI 的卸载、冻结、强停、kill 一律硬拦截。
+        val hardBlock = HardBlockRules.detect(flat)
+        if (hardBlock != null) {
+            LOGGER.w("硬拦截危险命令: caller=%s, reason=%s, cmd=%s", who, hardBlock, flat)
+            return InterceptDecision.Block(
+                reason = hardBlock,
+                riskLevel = "critical",
+                analysis = "极高风险：$hardBlock，已直接阻止。"
+            )
+        }
+
+        // 2026-10-18：指令拦截白名单只能由上面的提前返回处理；
+        // 下面保留变量供非白名单逻辑使用。
+        val encrypted = looksEncryptedOrEncoded(flat)
+
+        // ---- 规则 1：youlong 关键字 / 加密（编码）命令 → 直接阻止 ----------
+        // 2026-10 第 19 轮（用户需求）：
+        //   · 命令里出现 youlong（不区分大小写）→ 自动阻止；
+        //   · 命令疑似经过 Base64/Hex/OpenSSL/GPG 等加密或编码 → 自动阻止。
+        // 2026-10-18：白名单应用只豁免「加密命令」的自动阻止，youlong 仍拦截。
+        if (encrypted) {
             LOGGER.w("拦截疑似加密/编码命令: caller=%s, cmd=%s", who, flat)
             return InterceptDecision.Block(
                 reason = "执行加密/编码后的命令",
@@ -316,40 +330,59 @@ object CommandInterceptor {
         // 2026-10 第 19 轮（用户需求）：com.youlong.tool 执行命令不需要弹窗询问。
         if (callerPackage == TOOL_PACKAGE) return InterceptDecision.Allow
 
-        // ---- 规则 5：「始终允许」记忆（2026-10-23 新增，用户需求）----------
-        // 用户在确认弹窗里对「某应用 + 某条指令」选了「始终允许」后，同一应用
-        // 再执行**完全相同的这条指令**不再询问；换一条指令仍然询问。
-        //
-        // ⚠️ 本判断必须放在规则 1 之后：含 youlong 的命令已经在上方直接 Block，
-        //    因此针对 com.youlong.hd / com.youlong.tool 的冻结、卸载类命令
-        //    无论是否被记录过「始终允许」，都到不了这里，也永远放行不了。
-        if (CommandAlwaysAllow.contains(callerPackage, flat)) {
-            LOGGER.i("命中「始终允许」免确认: caller=%s, cmd=%s", who, flat)
+        // ---- 规则 5：已停用「始终允许」记忆（2026-12-06 用户定稿）----
+        // 旧记录不再自动放行，仍按普通审批处理。
+
+        // 2026-12-03：普通应用的卸载/冻结/强停改为询问；针对游龙由上方规则先 Block。
+
+        // 2026-12-03：printf/echo 八进制等编码生成器直接喂 shell，按加密/动态载荷硬拦截。
+        val lowerFlat = flat.lowercase()
+        if ((lowerFlat.contains("| sh") || lowerFlat.contains("|sh")
+                        || lowerFlat.contains("| bash") || lowerFlat.contains("|bash"))
+                && (lowerFlat.contains("printf") || lowerFlat.contains("echo")
+                        || lowerFlat.contains("base64") || lowerFlat.contains("xxd")
+                        || lowerFlat.contains("openssl") || lowerFlat.contains("eval"))) {
+            return InterceptDecision.Block(
+                reason = "执行编码/动态 shell 载荷",
+                riskLevel = "critical",
+                analysis = "极高风险：命令先编码/动态生成脚本再交给 shell，真实内容不可见，已直接阻止。"
+            )
+        }
+
+        // ---- 规则 3：只对危险/中等动作确认，查询/普通命令不再每条都问 ----
+        // 2026-12-02 用户定稿：
+        //   · 毁灭系统、改安全设置、批量停止、加密执行 → 上面已经 BLOCK；
+        //   · 安装/卸载/冻结/授权/设备管理员/写设置 → 询问；
+        //   · 查询、am start、普通文件/网络操作 → 直接放行。
+        // 旧逻辑是“非管理器应用每条命令都 NeedConfirm”，导致大量无意义弹窗。
+        val askPatterns = listOf(
+            Regex("""\b(pm\s+install|cmd\s+package\s+install|pm\s+install-existing)\b"""),
+            Regex("""\b(pm\s+grant|pm\s+revoke|appops\s+set)\b"""),
+            Regex("""\bsettings\s+put\b"""),
+            Regex("""\bcontent\s+(insert|update|delete)\b"""),
+            Regex("""\bsvc\s+(wifi|data|bluetooth)\b""")
+        )
+        val needAsk = NEED_CONFIRM_PATTERNS.any { it.containsMatchIn(flat) }
+                || ADMIN_PATTERNS.any { it.containsMatchIn(flat) }
+                || askPatterns.any { it.containsMatchIn(flat) }
+        if (!needAsk) {
+            LOGGER.i("低风险/查询命令直接放行: caller=%s, cmd=%s", who, flat)
             return InterceptDecision.Allow
         }
 
-        // ---- 规则 3：其它任何已授权应用，每条命令都要用户确认 ------------
-        // 2026-10 第 19 轮（用户需求）：不再只对卸载/冻结等危险命令询问，
-        // 而是「每次执行命令都询问」，并在弹窗里告知分析出的危险程度。
-        // 2026-10-18：白名单应用也走这里，只把 whitelisted 标记传给弹窗，
-        // 由弹窗改问「白名单应用 X 要执行指令是否放行」。
         val risk = assessRisk(flat)
         val reason = describeCommand(flat)
-        val analysis = if (whitelisted && encrypted) {
-            "注意：该指令疑似经过加密或编码。白名单已跳过自动阻止，但仍需你确认是否放行。"
-        } else {
-            risk.analysis
-        }
+        val analysis = risk.analysis
         LOGGER.i(
-            "命令需用户确认: caller=%s, whitelisted=%s, level=%s, kind=%s, cmd=%s",
-            who, whitelisted, risk.level, risk.kind, flat
+            "命令需用户确认: caller=%s, level=%s, kind=%s, cmd=%s",
+            who, risk.level, risk.kind, flat
         )
         return InterceptDecision.NeedConfirm(
             reason,
             risk.kind,
             risk.level,
             analysis,
-            whitelisted
+            false
         )
     }
 
@@ -410,10 +443,12 @@ object CommandInterceptor {
                     "极高风险：一条命令会同时操作多个应用，可能造成批量数据丢失。"
                 )
             }
+            // 2026-11-08（用户口径 + 喵喵喵~ 单点要求）：卸载/停用/清数据一类必须是**最高**。
+            // 以前这里给的是 high，弹窗显示 80/100「高」，用户看到会随手点允许。
             return RiskAssessment(
-                "high",
+                "critical",
                 "normal",
-                "高风险：该命令会卸载、停用或清除应用数据，相关数据可能无法恢复。"
+                "极高风险：该命令会卸载、停用或清除应用数据，相关数据可能无法恢复。"
             )
         }
         if (MEDIUM_PATTERNS.any { it.containsMatchIn(flat) }) {

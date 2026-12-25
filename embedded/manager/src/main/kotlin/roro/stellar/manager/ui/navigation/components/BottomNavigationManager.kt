@@ -2,6 +2,10 @@
 // 内置特权管理器底部导航 / 侧边导航
 // 2026-11-01：改为 Material 3 原生 NavigationBar / NavigationRail。
 // 保留原有选中索引与点击回调，仅替换视觉实现。
+//
+// 2026-11-02（用户需求）：所有应用已强制授权，底部导航隐藏「授权应用」入口。
+// 只过滤导航显示项，不删除 MainScreen.Apps 枚举、apps_graph 路由和 AppsScreen，
+// 避免影响已有页面与启动页路由。
 // ==========================================================================
 
 package roro.stellar.manager.ui.navigation.components
@@ -32,33 +36,38 @@ fun StandardBottomNavigation(
         containerColor = MaterialTheme.colorScheme.surface,
         tonalElevation = 3.dp
     ) {
-        MainScreen.entries.forEachIndexed { index, screen ->
-            val selected = selectedIndex == index
-            NavigationBarItem(
-                selected = selected,
-                onClick = { onItemClick(index) },
-                icon = {
-                    Icon(
-                        imageVector = if (selected) screen.iconFilled else screen.icon,
-                        contentDescription = stringResource(screen.labelRes)
+        // 隐藏「授权应用」入口，但保留 MainScreen.entries 的真实索引，
+        // 点击时仍用真实索引，避免 route 与选中状态错位。
+        MainScreen.entries
+            .filterNot { it == MainScreen.Apps }
+            .forEach { screen ->
+                val index = MainScreen.entries.indexOf(screen)
+                val selected = selectedIndex == index
+                NavigationBarItem(
+                    selected = selected,
+                    onClick = { onItemClick(index) },
+                    icon = {
+                        Icon(
+                            imageVector = if (selected) screen.iconFilled else screen.icon,
+                            contentDescription = stringResource(screen.labelRes)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = stringResource(screen.labelRes),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                },
-                label = {
-                    Text(
-                        text = stringResource(screen.labelRes),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            )
-        }
+            }
     }
 }
 
@@ -72,26 +81,30 @@ fun StandardNavigationRail(
         containerColor = MaterialTheme.colorScheme.surface,
         header = {}
     ) {
-        MainScreen.entries.forEachIndexed { index, screen ->
-            val selected = selectedIndex == index
-            NavigationRailItem(
-                selected = selected,
-                onClick = { onItemClick(index) },
-                icon = {
-                    Icon(
-                        imageVector = if (selected) screen.iconFilled else screen.icon,
-                        contentDescription = stringResource(screen.labelRes)
+        // 横屏侧栏同样隐藏「授权应用」，但保留真实索引。
+        MainScreen.entries
+            .filterNot { it == MainScreen.Apps }
+            .forEach { screen ->
+                val index = MainScreen.entries.indexOf(screen)
+                val selected = selectedIndex == index
+                NavigationRailItem(
+                    selected = selected,
+                    onClick = { onItemClick(index) },
+                    icon = {
+                        Icon(
+                            imageVector = if (selected) screen.iconFilled else screen.icon,
+                            contentDescription = stringResource(screen.labelRes)
+                        )
+                    },
+                    label = { Text(stringResource(screen.labelRes), maxLines = 1) },
+                    colors = NavigationRailItemDefaults.colors(
+                        selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                },
-                label = { Text(stringResource(screen.labelRes), maxLines = 1) },
-                colors = NavigationRailItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            )
-        }
+            }
     }
 }

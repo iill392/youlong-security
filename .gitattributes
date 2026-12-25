@@ -1,34 +1,3 @@
-
-
-* text=auto
-
-
-*.png  binary
-*.jpg  binary
-*.jpeg binary
-*.gif  binary
-*.webp binary
-*.ico  binary
-*.ttf  binary
-*.otf  binary
-*.jar  binary
-*.aar  binary
-*.so   binary
-*.a    binary
-*.dex  binary
-*.apk  binary
-*.zip  binary
-
-
-*.java   text
-*.kt     text
-*.kts    text
-*.gradle text
-*.pro    text
-*.xml    text
-*.html   text
-*.md     text
-*.txt    text
-*.json   text
-*.sh     text eol=lf
-gradlew  text eol=lf
+# 自保脚本必须保持 LF：Android sh 遇到 CRLF 会直接语法错误。
+*.sh text eol=lf
+app/src/main/res/raw/self_defense_script text eol=lf

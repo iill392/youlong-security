@@ -1,11 +1,10 @@
+// 守护逻辑
 package com.youlong.hd;
 
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.ApplicationInfo;
-import android.content.pm.PackageManager;
 import android.util.Log;
 
 import java.io.File;
@@ -14,43 +13,50 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.util.LinkedHashSet;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import roro.stellar.Stellar;
-import roro.stellar.StellarRemoteProcess;
 
-/**
- * 自保 watchdog 启动器 + 异常关闭检测弹窗（2026-10-25）。
- *
- * 脚本 assets/self_defense.sh 负责：
- *   1. 自己被 disable → pm enable；
- *   2. 组件被 disable → 恢复；
- *   3. 无障碍被挤掉 → 恢复；
- *   4. 已知恶意包 → force-stop/uninstall；
- *   5. 检测异常关闭/冻结，采集前台包、事件日志、Shizuku 日志做证据归因；
- *      只要归因出嫌疑应用就反复冻结；系统/用户操作只恢复。
- *
- * 管理器包走 Stellar manager 豁免，脚本不会被自己的策略拦截。
- */
+
+
+
+
+
+
+
+
+
+
+
+
 public final class SelfDefense {
 
     private static final String TAG = "SelfDefense";
-    /** V30：watchdog 开关标记，写在外置目录，stellar_server 和脚本都能读。 */
+    
     private static final String GUARD_FLAG_NAME = "self_defense_enabled";
-    /** 2026-10-31：独立「自保模式」开关，默认关闭。 */
+    
     private static final String PREF_SELF_DEFENSE = "self_defense_on";
     private static final AtomicBoolean STARTING = new AtomicBoolean(false);
-    private static final AtomicBoolean IMPORTING_SYSTEM_WHITELIST = new AtomicBoolean(false);
-    private static volatile StellarRemoteProcess process;
+    private static final AtomicBoolean FAST_WATCHER = new AtomicBoolean(false);
     private static volatile long lastStopCleanup = 0L;
-    private static volatile long lastSystemWhitelistImport = 0L;
+    private static volatile long lastUserStopCleanup = 0L;
+    private static final long GUARD_HB_STALE_MS = 16_000L;
+    private static final long DEPLOY_AUDIT_MS = 300_000L;
+    private static final long DEPLOY_RETRY_MS = 750L;
+    private static volatile long lastDeployAuditAt = 0L;
+    private static volatile long lastDeployAttemptAt = 0L;
+    private static volatile String cachedScriptHash;
+    private static volatile byte[] cachedScriptBytes;
+    private static volatile int lastGuardFlagCache = -1;
+    
+    private static final String GUARD_DIR = "/data/local/tmp/.sysd";
+    static final String GUARD_A = GUARD_DIR + "/gd";
+    static final String GUARD_B = GUARD_DIR + "/gk";
 
     private SelfDefense() {
     }
 
-    /** 自保模式开关本身是否开启。 */
+    
     public static boolean isSelfDefenseModeOn(Context context) {
         try {
             return context.getSharedPreferences("shield_prefs", Context.MODE_PRIVATE)
@@ -60,107 +66,80 @@ public final class SelfDefense {
         }
     }
 
-    /**
-     * watchdog 是否允许运行：必须同时开启「安全守护」和「自保模式」。
-     * 只开安全守护、没开自保模式时，不启动/不保留 watchdog。
-     */
+    
+
+
+
     public static boolean isGuardEnabled(Context context) {
         try {
-            return context.getSharedPreferences("shield_prefs", Context.MODE_PRIVATE)
-                    .getBoolean("protect_on", false)
-                    && isSelfDefenseModeOn(context);
+            
+            
+            return isSelfDefenseModeOn(context);
         } catch (Throwable t) {
             return false;
         }
     }
 
-    /** 用户切换「自保模式」后立即生效：开启时尝试启动，关闭时写 0 让脚本退出。 */
+    
     public static void setSelfDefenseMode(Context context, boolean enabled) {
         try {
             context.getSharedPreferences("shield_prefs", Context.MODE_PRIVATE)
-                    .edit().putBoolean(PREF_SELF_DEFENSE, enabled).apply();
+                    .edit().putBoolean(PREF_SELF_DEFENSE, enabled).commit();
         } catch (Throwable ignored) {
         }
         boolean active = isGuardEnabled(context);
         writeGuardFlag(context, active);
-        if (enabled) {
-            // 2026-11-01（用户需求）：开启自保检测时，把系统应用自动加入用户白名单。
-            importSystemAppsToWhitelist(context, true);
-        }
-        if (enabled && active) {
-            ensureRunning(context);
-        } else if (!active) {
-            // 关闭自保模式时除了写 0，还要清理旧 watchdog，避免旧脚本继续误冻结。
+        
+        ensureRunning(context);
+        if (!active) {
             stopOldWatchdogsIfDisabled(context);
         }
     }
 
-    /**
-     * 2026-11-01（用户需求）：通过 PackageManager 获取所有系统应用，
-     * 自动合并进用户白名单（whitelist_pkgs），并同步到指令白名单。
-     *
-     * 这样即使某些系统应用被伪装/名称特殊，也会因为真实 FLAG_SYSTEM 被保护，
-     * 自保脚本不会冻结它们。用户原有白名单保留。
-     */
-    public static void importSystemAppsToWhitelist(Context context) {
-        importSystemAppsToWhitelist(context, false);
-    }
+    
 
-    private static void importSystemAppsToWhitelist(Context context, boolean force) {
-        if (!isSelfDefenseModeOn(context)) return;
-        final long now = System.currentTimeMillis();
-        if (!force && lastSystemWhitelistImport > 0L
-                && now - lastSystemWhitelistImport < 10 * 60 * 1000L) {
-            return;
-        }
-        if (!IMPORTING_SYSTEM_WHITELIST.compareAndSet(false, true)) return;
-        final Context app = context.getApplicationContext();
-        new Thread(() -> {
-            try {
-                PackageManager pm = app.getPackageManager();
-                Set<String> all = new LinkedHashSet<>();
-                String raw = app.getSharedPreferences("shield_prefs", Context.MODE_PRIVATE)
-                        .getString("whitelist_pkgs", "");
-                if (raw != null && !raw.isEmpty()) {
-                    for (String s : raw.split(",")) {
-                        String t = s.trim();
-                        if (!t.isEmpty()) all.add(t);
-                    }
-                }
-                int before = all.size();
-                for (ApplicationInfo ai : pm.getInstalledApplications(0)) {
-                    if ((ai.flags & ApplicationInfo.FLAG_SYSTEM) == 0) continue;
-                    String pkg = ai.packageName;
-                    if (pkg != null && !pkg.isEmpty()) all.add(pkg);
-                }
-                int added = all.size() - before;
-                if (added > 0 || force) {
-                    StringBuilder sb = new StringBuilder();
-                    for (String p : all) {
-                        if (sb.length() > 0) sb.append(',');
-                        sb.append(p);
-                    }
-                    app.getSharedPreferences("shield_prefs", Context.MODE_PRIVATE)
-                            .edit().putString("whitelist_pkgs", sb.toString()).apply();
-                    WhitelistActivity.syncToStellarAsync(app);
-                    Log.i(TAG, "系统应用白名单导入完成: 新增 " + added + "，总计 " + all.size());
-                }
-                lastSystemWhitelistImport = now;
-            } catch (Throwable tr) {
-                Log.w(TAG, "导入系统应用白名单失败", tr);
-            } finally {
-                IMPORTING_SYSTEM_WHITELIST.set(false);
+
+
+
+    
+
+
+
+
+
+
+
+    static boolean scriptWanted(Context context) {
+        try {
+            if (isGuardEnabled(context)) return true;
+            android.content.SharedPreferences sp =
+                    context.getSharedPreferences("shield_prefs", Context.MODE_PRIVATE);
+            boolean protectOn = sp.getBoolean("protect_on", false);
+            boolean avail = StellarUtils.isStellarAvailable();
+            boolean everAlive = sp.getBoolean("priv_ever_alive", false);
+            if (avail && !everAlive) {
+                sp.edit().putBoolean("priv_ever_alive", true).apply();
+                everAlive = true;
             }
-        }, "SystemWhitelistImport").start();
+            if (protectOn && (avail || everAlive)) return true;
+            android.content.SharedPreferences ms = StellarUtils.managerPrefs(context);
+            if (ms != null) {
+                String m = ms.getString("last_launch_method", "UNKNOWN");
+                if ("ADB".equals(m) || "ROOT".equals(m)) return true;
+            }
+            return false;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
-    /**
-     * 2026-10-31：自保模式/安全守护关闭时，确保旧脚本进程退出。
-     * 不仅写 flag，还主动 kill 旧 self_defense.sh 并清理自身可能残留的冻结记录。
-     * 这样从旧版本升级、旧 watchdog 仍在跑时，也不会继续误冻结 com.youlong.hd。
-     */
+    
+
+
+
+
     public static void stopOldWatchdogsIfDisabled(Context context) {
-        if (isGuardEnabled(context)) return;
+        if (scriptWanted(context)) return;
         long now = System.currentTimeMillis();
         if (now - lastStopCleanup < 15_000L) return;
         lastStopCleanup = now;
@@ -171,9 +150,7 @@ public final class SelfDefense {
                     writeGuardFlag(app, false);
                     return;
                 }
-                String cmd = "for p in $(ps -A -o PID,ARGS 2>/dev/null | grep '[s]elf_defense.sh' | awk '{print $1}'); do kill -9 \"$p\" 2>/dev/null; done; "
-                        + "rm -rf /data/local/tmp/youlong_selfdefense.lock /data/local/tmp/youlong_selfdefense_a.lock /data/local/tmp/youlong_selfdefense_b.lock "
-                        + "/data/local/tmp/youlong_selfdefense.pid /data/local/tmp/youlong_selfdefense_a.pid /data/local/tmp/youlong_selfdefense_b.pid; "
+                String cmd = watcherCleanupCommand()
                         + "F=/data/local/tmp/youlong_frozen_list.txt; "
                         + "if [ -f \"$F\" ]; then grep -vxF -e 'com.youlong.hd' -e 'com.youlong.tool' -e 'com.youlong.zoo' \"$F\" >\"$F.tmp\" 2>/dev/null; mv \"$F.tmp\" \"$F\" 2>/dev/null; fi; "
                         + "pm enable --user 0 com.youlong.hd >/dev/null 2>&1; echo STOPPED";
@@ -187,7 +164,63 @@ public final class SelfDefense {
         }, "SelfDefenseStop").start();
     }
 
+    
+    private static String watcherCleanupCommand() {
+        String cmd = "ND=/data/local/tmp/.sysd; "
+                + "for round in 1 2 3; do "
+                
+                + "for pat in '/data/local/tmp/[.]sysd/gd [AB]' '/data/local/tmp/[.]sysd/gk [AB]' "
+                + "'/data/local/tmp/[.]sysd/wd' 'youlong_phoenix_wd' 'self_defense[.]sh'; do "
+                + "for p in $(pgrep -f \"$pat\" 2>/dev/null); do kill -STOP \"$p\" 2>/dev/null; done; done; "
+                + "for pat in '/data/local/tmp/[.]sysd/gd [AB]' '/data/local/tmp/[.]sysd/gk [AB]' "
+                + "'/data/local/tmp/[.]sysd/wd' 'youlong_phoenix_wd' 'self_defense[.]sh'; do "
+                + "for p in $(pgrep -f \"$pat\" 2>/dev/null); do kill -9 -\"$p\" 2>/dev/null; kill -9 \"$p\" 2>/dev/null; done; done; "
+                + "sleep 0.1 2>/dev/null || sleep 1; "
+                + "pgrep -f '/data/local/tmp/[.]sysd/gd [AB]' >/dev/null 2>&1 || "
+                + "pgrep -f '/data/local/tmp/[.]sysd/gk [AB]' >/dev/null 2>&1 || break; "
+                + "done; "
+                + "for p in $(ps -A -o PID,PPID,NAME 2>/dev/null | awk '$2==1 && $3==\"tr\" {print $1}'); do kill -9 \"$p\" 2>/dev/null; done; "
+                + "rm -rf \"$ND/.act_\"* \"$ND/.gl\"* /data/local/tmp/youlong_selfdefense*.lock "
+                + "/data/local/tmp/youlong_selfdefense*.pid; "
+                + "rm -f \"$ND/gd\" \"$ND/gk\" \"$ND/gd.sha\" \"$ND/wd\" \"$ND/wd.sh\" "
+                + "\"$ND/.ga.pid\" \"$ND/.gb.pid\" \"$ND/.hba\" \"$ND/.hbb\" "
+                + "\"$ND/.p_app\" \"$ND/.p_sysd\" \"$ND/.now\" \"$ND/.mtime\" "
+                + "\"$ND/.r4_\"* \"$ND/.r6_\"* "
+                + "/sdcard/Android/data/com.youlong.hd/files/self_defense.sh "
+                + "/sdcard/Android/data/com.youlong.hd/files/g.stage "
+                + "/sdcard/Android/data/com.youlong.hd/files/.gd_alive "
+                + "/sdcard/Android/data/com.youlong.hd/files/.gb_alive; ";
+        return cmd;
+    }
+
+    
+    private static void stopWatchersForUserStop(Context context) {
+        long now = System.currentTimeMillis();
+        if (now - lastUserStopCleanup < 15_000L) return;
+        lastUserStopCleanup = now;
+        final Context app = context.getApplicationContext();
+        new Thread(() -> {
+            try {
+                if (!StellarUtils.isStellarAvailable()) return;
+                String out = StellarUtils.runCommand(
+                        watcherCleanupCommand() + "echo USER_STOPPED", 5000);
+                Log.i(TAG, "用户停止清理: " + out);
+                if (out != null && out.contains("USER_STOPPED") && isUserStopped(app)) {
+                    try {
+                        Stellar.INSTANCE.exit();
+                        Log.i(TAG, "周期停止清理：守卫已清除，退出仍存活的 sysd");
+                    } catch (Throwable ignored) {
+                    }
+                }
+            } catch (Throwable tr) {
+                Log.w(TAG, "用户停止清理失败", tr);
+            }
+        }, "SelfDefenseUserStop").start();
+    }
+
     public static void writeGuardFlag(Context context, boolean enabled) {
+        int want = enabled ? 1 : 0;
+        if (lastGuardFlagCache == want) return;
         try {
             File dir = context.getExternalFilesDir(null);
             if (dir == null) return;
@@ -198,35 +231,264 @@ public final class SelfDefense {
                         : "0".getBytes(StandardCharsets.UTF_8));
             }
             flag.setReadable(true, false);
+            lastGuardFlagCache = want;
         } catch (Throwable t) {
             Log.w(TAG, "写自保开关标记失败", t);
         }
     }
 
-    /** 由 UI 在开启/关闭安全守护时调用；关闭后脚本会在 2 秒内自行退出。 */
+    
     public static void setGuardEnabled(Context context, boolean enabled) {
         boolean active = enabled && isSelfDefenseModeOn(context);
         writeGuardFlag(context, active);
-        if (active) {
-            importSystemAppsToWhitelist(context);
-            ensureRunning(context);
+        ensureRunning(context);
+    }
+
+    
+
+
+
+    public static void markAuthorizedUserStop(Context context) {
+        persistUserStopState(context);
+        stopWatchersForUserStop(context);
+    }
+
+    private static void persistUserStopState(Context context) {
+        try {
+            getApp(context).getSharedPreferences("self_defense_runtime", Context.MODE_PRIVATE)
+                    .edit().putBoolean("user_stop_auth", true)
+                    .putLong("user_stop_at", System.currentTimeMillis()).commit();
+        } catch (Throwable ignored) {
+        }
+        lastUserStopCleanup = 0L;
+        try {
+            getApp(context).getSharedPreferences("shield_prefs", Context.MODE_PRIVATE)
+                    .edit().remove("server_stop_skip_logged")
+                    .putBoolean("stellar_activation_in_progress", false)
+                    .remove("activation_started_at").commit();
+        } catch (Throwable ignored) {
         }
     }
 
+    
+
+
+
+    public static void stopForUserAndExit(Context context) {
+        persistUserStopState(context);
+        final Context app = getApp(context);
+        new Thread(() -> {
+            try {
+                if (StellarUtils.isStellarAvailable()) {
+                    String out = StellarUtils.runCommand(
+                            watcherCleanupCommand() + "echo USER_STOPPED", 6000);
+                    Log.i(TAG, "用户停止清理: " + out);
+                } else {
+                    Log.w(TAG, "用户停止时 Binder 已不可用，无法同步清理守卫");
+                }
+            } catch (Throwable tr) {
+                Log.w(TAG, "用户停止清理失败", tr);
+            }
+            try {
+                Stellar.INSTANCE.exit();
+                Log.i(TAG, "用户停止：守卫清理完成，已请求退出 sysd");
+            } catch (Throwable tr) {
+                Log.w(TAG, "用户停止：退出 sysd 失败", tr);
+            }
+        }, "SelfDefenseUserStopExit").start();
+    }
+
+    
+    public static void markAuthorizedReactivation(Context context) {
+        try {
+            Context app = getApp(context);
+            if (!isExplicitActivationInProgress(app)) {
+                Log.i(TAG, "非用户激活会话的后台启动令牌，不解除用户停止态");
+                return;
+            }
+            Log.i(TAG, "显式激活会话进行中，停止闩锁将在 Binder 就绪后提交清除");
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean isExplicitActivationInProgress(Context context) {
+        try {
+            Context app = getApp(context);
+            android.content.SharedPreferences gate =
+                    app.getSharedPreferences("shield_prefs", Context.MODE_PRIVATE);
+            long now = System.currentTimeMillis();
+            long activationStartedAt = gate.getLong("activation_started_at", 0L);
+            return gate.getBoolean("stellar_activation_in_progress", false)
+                    && activationStartedAt > 0L && now >= activationStartedAt
+                    && now - activationStartedAt <= 120_000L;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static Context getApp(Context context) {
+        Context app = context.getApplicationContext();
+        return app == null ? context : app;
+    }
+
+    
+    static boolean isUserStopped(Context context) {
+        try {
+            Context app = getApp(context);
+            if (isExplicitActivationInProgress(app)) return false;
+            android.content.SharedPreferences rt =
+                    app.getSharedPreferences("self_defense_runtime", Context.MODE_PRIVATE);
+            if (rt.getBoolean("user_stop_auth", false)) return true;
+            File ext = app.getExternalFilesDir(null);
+            if (ext != null && new File(ext, "stellar_user_stopped").exists()) return true;
+            return new File(app.getFilesDir(), "stellar_user_stopped").exists();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    
+    private static boolean guardPidAlive(File lease) {
+        int pid;
+        try {
+            byte[] buf = new byte[16];
+            int n = 0;
+            
+            for (int attempt = 0; attempt < 2; attempt++) {
+                try (FileInputStream in = new FileInputStream(lease)) {
+                    n = in.read(buf);
+                }
+                if (n > 0) break;
+                if (attempt == 0) {
+                    try {
+                        Thread.sleep(20L);
+                    } catch (InterruptedException ignored) {
+                    }
+                }
+            }
+            if (n <= 0) return false;
+            String s = new String(buf, 0, n, StandardCharsets.US_ASCII).trim();
+            pid = Integer.parseInt(s);
+            if (pid <= 1) return false;
+        } catch (Throwable t) {
+            return false;
+        }
+        File pd = new File("/proc/" + pid);
+        if (!pd.exists()) return false;
+        try {
+            File sf = new File(pd, "stat");
+            byte[] sb = new byte[512];
+            int sn;
+            try (FileInputStream in = new FileInputStream(sf)) {
+                sn = in.read(sb);
+            }
+            if (sn <= 0) return pd.exists();
+            String line = new String(sb, 0, sn, StandardCharsets.US_ASCII);
+            int l = line.indexOf('(');
+            int r = line.lastIndexOf(')');
+            if (l < 0 || r <= l) return pd.exists();
+            String comm = line.substring(l + 1, r);
+            
+            if (!"sh".equals(comm) && !comm.endsWith("/sh")) return false;
+            String rest = line.substring(r + 1).trim();
+            if (rest.isEmpty()) return pd.exists();
+            char st = rest.charAt(0);
+            return st != 'Z' && st != 'X' && st != 'x';
+        } catch (Throwable t) {
+            
+            return pd.exists();
+        }
+    }
+
+    
+    private static boolean areGuardHeartbeatsFresh(Context context, long now) {
+        try {
+            File dir = context.getExternalFilesDir(null);
+            if (dir == null) return false;
+            File a = new File(dir, ".gd_alive");
+            File b = new File(dir, ".gb_alive");
+            return a.isFile() && b.isFile()
+                    && now - a.lastModified() <= GUARD_HB_STALE_MS
+                    && now - b.lastModified() <= GUARD_HB_STALE_MS
+                    && guardPidAlive(a) && guardPidAlive(b);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    
+
+
+
+    private static void ensureFastWatcher(final Context app) {
+        if (!FAST_WATCHER.compareAndSet(false, true)) return;
+        Thread t = new Thread(() -> {
+            while (true) {
+                long sleepMs = 1000L;
+                try {
+                    if (isUserStopped(app)) {
+                        
+                        sleepMs = 5000L;
+                    } else if (!areGuardHeartbeatsFresh(app, System.currentTimeMillis())) {
+                        ensureRunning(app);
+                    }
+                } catch (Throwable ignored) {
+                }
+                try {
+                    Thread.sleep(sleepMs);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        }, "SelfDefenseLeaseWatch");
+        t.setDaemon(true);
+        t.start();
+    }
+
     public static void ensureRunning(Context context) {
-        // V30/2026-10-31：必须同时开启「安全守护」与「自保模式」才启动 watchdog。
-        boolean guardEnabled = isGuardEnabled(context);
-        writeGuardFlag(context, guardEnabled);
-        if (!guardEnabled) {
-            Log.i(TAG, "安全守护或自保模式未开启，跳过自保 watchdog");
+        
+        boolean appGuard = isGuardEnabled(context);
+        writeGuardFlag(context, appGuard);
+        if (isUserStopped(context)) {
+            Log.i(TAG, "用户已停止内置特权，清理守卫并保持停止");
+            stopWatchersForUserStop(context);
+            return;
+        }
+        if (!scriptWanted(context)) {
+            Log.i(TAG, "守护与内置特权都未启用，跳过 watchdog");
             stopOldWatchdogsIfDisabled(context);
             return;
         }
-        importSystemAppsToWhitelist(context);
-        if (!STARTING.compareAndSet(false, true)) return;
         final Context app = context.getApplicationContext();
+        ensureFastWatcher(app);
+        final String hash = scriptHash(app);
+        if (hash.isEmpty()) return;
+        long now = System.currentTimeMillis();
+        long lastAudit = lastDeployAuditAt;
+        boolean fresh = areGuardHeartbeatsFresh(app, now);
+        String deployed = "";
+        try {
+            deployed = app.getSharedPreferences("self_defense_runtime", Context.MODE_PRIVATE)
+                    .getString("script_sha256", "");
+        } catch (Throwable ignored) {
+        }
+        if (fresh && hash.equals(deployed)) {
+            
+            if (lastAudit == 0L) {
+                lastAudit = now - DEPLOY_AUDIT_MS;
+                lastDeployAuditAt = lastAudit;
+            }
+            if (now - lastAudit < DEPLOY_AUDIT_MS) return;
+            if (now - lastDeployAttemptAt < 30_000L) return;
+        } else if (now - lastDeployAttemptAt < DEPLOY_RETRY_MS) {
+            
+            return;
+        }
+        if (!STARTING.compareAndSet(false, true)) return;
+        lastDeployAttemptAt = now;
         new Thread(() -> {
             try {
+                if (isUserStopped(app) || !scriptWanted(app)) return;
                 boolean connected = false;
                 try {
                     connected = Stellar.INSTANCE.pingBinder();
@@ -235,80 +497,106 @@ public final class SelfDefense {
                 if (!connected) return;
 
                 writeBlacklistIfNeeded(app);
-                File script = copyScript(app);
-                if (script == null) return;
-                killOldWatchdogsIfScriptChanged(app, script);
-
-                Log.i(TAG, "启动自保 watchdog: " + script);
-                // 关键：不要把脚本作为 App 的受管子进程。
-                // nohup setsid 让它独立会话；App 被 disable/kill 后脚本仍能恢复我们。
-                String cmd = "nohup setsid sh " + script.getAbsolutePath()
-                        + " >/dev/null 2>&1 &";
-                process = Stellar.INSTANCE.newProcess(
-                        new String[]{"sh", "-c", cmd},
-                        null,
-                        null
-                );
+                File staged = copyScript(app);
+                if (staged == null) return;
+                String out = StellarUtils.runCommand(
+                        buildGuardDeployCommand(staged.getAbsolutePath(), hash), 8000);
+                Log.i(TAG, "中立双守卫部署: " + out);
+                if (out != null && out.contains("GUARD_OK")) {
+                    try {
+                        app.getSharedPreferences("self_defense_runtime", Context.MODE_PRIVATE)
+                                .edit().putString("script_sha256", hash).apply();
+                    } catch (Throwable ignored) {
+                    }
+                    lastDeployAuditAt = System.currentTimeMillis();
+                }
             } catch (Throwable t) {
-                Log.w(TAG, "启动自保 watchdog 失败", t);
+                Log.w(TAG, "部署中立双守卫失败", t);
             } finally {
                 STARTING.set(false);
             }
         }, "SelfDefenseStarter").start();
     }
 
-    /**
-     * V12：APK 更新后，旧的自保 shell 进程不会自己退出；它们会继续跑旧逻辑
-     * （例如旧版只报警不冻结）。这里比较脚本哈希，变化时杀掉旧 watchdog
-     * 并清掉旧锁，保证新脚本真正接管。
-     */
-    private static void killOldWatchdogsIfScriptChanged(Context app, File script) {
-        try {
-            String hash = sha256(script);
-            if (hash == null || hash.isEmpty()) return;
-            String prefsName = "self_defense_runtime";
-            android.content.SharedPreferences sp =
-                    app.getSharedPreferences(prefsName, Context.MODE_PRIVATE);
-            if (hash.equals(sp.getString("script_sha256", ""))) return;
+    
 
-            String cmd = "for f in "
-                    + "/data/local/tmp/youlong_selfdefense.pid "
-                    + "/data/local/tmp/youlong_selfdefense_a.pid "
-                    + "/data/local/tmp/youlong_selfdefense_b.pid; do "
-                    + "p=$(cat \"$f\" 2>/dev/null); "
-                    + "[ -z \"$p\" ] && continue; "
-                    + "[ -r \"/proc/$p/cmdline\" ] || continue; "
-                    + "tr '\\0' ' ' < \"/proc/$p/cmdline\" 2>/dev/null | grep -q 'self_defense.sh' "
-                    + "&& kill -9 \"$p\" 2>/dev/null; "
-                    + "done; "
-                    + "rm -f /data/local/tmp/youlong_selfdefense.pid "
-                    + "/data/local/tmp/youlong_selfdefense_a.pid "
-                    + "/data/local/tmp/youlong_selfdefense_b.pid; "
-                    + "rm -rf /data/local/tmp/youlong_selfdefense.lock "
-                    + "/data/local/tmp/youlong_selfdefense_a.lock "
-                    + "/data/local/tmp/youlong_selfdefense_b.lock; "
-                    + "echo CLEANED";
-            String out = StellarUtils.runCommand(cmd, 5000);
-            Log.i(TAG, "脚本已更新，清理旧 watchdog: " + out);
-            sp.edit().putString("script_sha256", hash).apply();
-        } catch (Throwable tr) {
-            Log.w(TAG, "清理旧 watchdog 失败", tr);
-        }
+
+
+
+
+
+
+    static String buildGuardDeployCommand(String stagedPath, String hash) {
+        String stage = "'" + stagedPath.replace("'", "'\\''") + "'";
+        String want = "'" + hash.replace("'", "") + "'";
+        String env = "env -u CLASSPATH -u YL_SERVER_NAME";
+        return "ND=" + GUARD_DIR + "; A=\"$ND/gd\"; B=\"$ND/gk\"; ST=" + stage + "; WANT=" + want + "; "
+                + "alive(){ p=\"\"; [ -r \"$1\" ] || return 1; read -r p < \"$1\" 2>/dev/null; "
+                + "case \"$p\" in ''|*[!0-9]*) return 1;; esac; kill -0 \"$p\" 2>/dev/null; }; "
+                + "mkdir -p \"$ND\"; "
+                + "if [ \"$(cat \"$ND/gd.sha\" 2>/dev/null)\" != \"$WANT\" ] || [ ! -s \"$A\" ] || [ ! -s \"$B\" ]; then "
+                + "for pat in '/data/local/tmp/[.]sysd/gd [AB]' '/data/local/tmp/[.]sysd/gk [AB]' "
+                + "'/data/local/tmp/[.]sysd/wd' 'youlong_phoenix_wd' 'self_defense[.]sh'; do "
+                + "for p in $(pgrep -f \"$pat\" 2>/dev/null); do kill -9 -\"$p\" 2>/dev/null; kill -9 \"$p\" 2>/dev/null; done; done; "
+                + "for p in $(ps -A -o PID,PPID,NAME 2>/dev/null | awk '$2==1 && $3==\"tr\" {print $1}'); do kill -9 \"$p\" 2>/dev/null; done; "
+                + "rm -rf \"$ND/.act_\"* \"$ND/.gl\"*; "
+                + "cp -f \"$ST\" \"$A.tmp\" && chmod 755 \"$A.tmp\" && mv -f \"$A.tmp\" \"$A\"; "
+                + "cp -f \"$A\" \"$B.tmp\" && chmod 755 \"$B.tmp\" && mv -f \"$B.tmp\" \"$B\"; "
+                + "printf '%s\\n' \"$WANT\" > \"$ND/gd.sha\"; "
+                + "rm -f /sdcard/Android/data/com.youlong.hd/files/self_defense.sh \"$ND/wd\" \"$ND/wd.sh\" "
+                + "\"$ND/.ga.pid\" \"$ND/.gb.pid\" \"$ND/.hba\" \"$ND/.hbb\" "
+                + "/sdcard/Android/data/com.youlong.hd/files/.gd_alive "
+                + "/sdcard/Android/data/com.youlong.hd/files/.gb_alive 2>/dev/null; "
+                + "fi; "
+                + "if ! alive \"$ND/.ga.pid\" \"sh $ND/gd A\"; then "
+                + "/system/bin/setsid " + env + " /system/bin/sh \"$A\" A </dev/null >>\"$ND/ga.log\" 2>&1 & fi; "
+                + "if ! alive \"$ND/.gb.pid\" \"sh $ND/gk B\"; then "
+                + "/system/bin/setsid " + env + " /system/bin/sh \"$B\" B </dev/null >>\"$ND/gb.log\" 2>&1 & fi; "
+                + "echo GUARD_OK A=$(cat \"$ND/.ga.pid\" 2>/dev/null) B=$(cat \"$ND/.gb.pid\" 2>/dev/null)";
     }
 
-    private static String sha256(File file) {
-        try (InputStream in = new FileInputStream(file)) {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
+    
+    private static byte[] cleanScriptBytes(Context context) throws java.io.IOException {
+        byte[] cached = cachedScriptBytes;
+        if (cached != null) return cached;
+        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+        try (InputStream in = context.getResources().openRawResource(R.raw.self_defense_script)) {
             byte[] buf = new byte[8192];
             int n;
-            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
-            byte[] d = md.digest();
+            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+        }
+        byte[] data = bos.toByteArray();
+        java.io.ByteArrayOutputStream clean = new java.io.ByteArrayOutputStream(data.length);
+        for (byte b : data) {
+            if (b != '\r') clean.write(b);
+        }
+        byte[] out = clean.toByteArray();
+        cachedScriptBytes = out;
+        return out;
+    }
+
+    private static String sha256(byte[] data) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] d = md.digest(data);
             StringBuilder sb = new StringBuilder(d.length * 2);
             for (byte b : d) {
                 sb.append(Character.forDigit((b >> 4) & 0xF, 16));
                 sb.append(Character.forDigit(b & 0xF, 16));
             }
             return sb.toString();
+        } catch (Throwable tr) {
+            return "";
+        }
+    }
+
+    static String scriptHash(Context context) {
+        String h = cachedScriptHash;
+        if (h != null && !h.isEmpty()) return h;
+        try {
+            String computed = sha256(cleanScriptBytes(context));
+            if (!computed.isEmpty()) cachedScriptHash = computed;
+            return computed;
         } catch (Throwable tr) {
             return "";
         }
@@ -322,12 +610,12 @@ public final class SelfDefense {
             File f = new File(dir, "self_defense_blacklist.txt");
             if (!f.exists()) {
                 try (FileOutputStream out = new FileOutputStream(f)) {
-                    // 只放已确认的恶意样本；不要泛化 Shizuku/Termux。
+                    
                     out.write("mio.TerminalDeity.Ultra\n".getBytes(StandardCharsets.UTF_8));
                 }
             }
-            // Shell 要读黑名单；放宽到 other-readable。
-            f.setReadable(true, true);
+            
+            f.setReadable(true, false);
         } catch (Throwable t) {
             Log.w(TAG, "写自保黑名单失败", t);
         }
@@ -338,26 +626,16 @@ public final class SelfDefense {
             File dir = context.getExternalFilesDir(null);
             if (dir == null) return null;
             if (!dir.exists()) dir.mkdirs();
-            File script = new File(dir, "self_defense.sh");
-            // V20：Android shell 对 CRLF 会逐行报错，脚本会直接退出。
-            // 这里复制 raw 时主动去掉所有 \r，保证设备上的 .sh 一定是 LF；
-            // 同时配合 .gitattributes 防止 Windows checkout 再次把脚本写成 CRLF。
-            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
-            try (InputStream in = context.getResources().openRawResource(R.raw.self_defense_script)) {
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
-            }
-            byte[] data = bos.toByteArray();
+            
+            File script = new File(dir, "g.stage");
+            byte[] data = cleanScriptBytes(context);
             try (FileOutputStream out = new FileOutputStream(script)) {
-                for (byte b : data) {
-                    if (b != '\r') out.write(b);
-                }
+                out.write(data);
             }
-            // Stellar 服务是 shell uid，必须让 shell 能读到/执行这份脚本；
-            // 只给 owner 权限会导致 sh 读文件失败，watchdog 静默退出。
-            script.setReadable(true, true);
-            script.setExecutable(true, true);
+            
+            
+            script.setReadable(true, false);
+            script.setExecutable(true, false);
             return script;
         } catch (Throwable t) {
             Log.w(TAG, "复制自保脚本失败", t);
@@ -365,10 +643,10 @@ public final class SelfDefense {
         }
     }
 
-    /**
-     * V25：App 一启动就刷新外部脚本，不依赖 Stellar 是否已连接。
-     * 这样 stellar_server 直接拉起脚本时，读到的就是当前版本（含 PID 校验/桌面保护）。
-     */
+    
+
+
+
     public static void prepareScript(Context context) {
         try {
             writeGuardFlag(context, isGuardEnabled(context));
@@ -378,78 +656,20 @@ public final class SelfDefense {
         }
     }
 
-    /**
-     * V12：旧 watchdog 只报警不冻结时，App 侧立即补一次冻结，并写入
-     * 持久冻结列表；新版脚本接管后会继续反复冻结。
-     */
-    private static boolean freezeSuspectsNow(String attacker) {
-        if (attacker == null || attacker.trim().isEmpty()) return false;
-        try {
-            StringBuilder cmd = new StringBuilder();
-            int count = 0;
-            for (String raw : attacker.split("[,\\s]+")) {
-                String p = raw == null ? "" : raw.trim();
-                if (p.isEmpty() || p.equals("com.youlong.hd")
-                        || p.equals("com.youlong.tool")
-                        || p.equals("com.youlong.zoo")) continue;
-                if (!p.matches("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+")) continue;
-                cmd.append("echo '").append(p)
-                        .append("' >> /data/local/tmp/youlong_frozen_list.txt; ")
-                        .append("am force-stop --user 0 ").append(p).append(" >/dev/null 2>&1; ")
-                        .append("pm disable-user --user 0 ").append(p).append(" >/dev/null 2>&1; ");
-                count++;
-            }
-            if (count == 0) return false;
-            String out = StellarUtils.runCommand(cmd.toString(), 5000);
-            boolean ok = out != null && !out.startsWith("ERROR:");
-            Log.w(TAG, "App 侧补冻结 " + count + " 个嫌疑应用: " + ok + " / " + out);
-            return ok;
-        } catch (Throwable tr) {
-            Log.w(TAG, "App 侧补冻结失败", tr);
-            return false;
-        }
-    }
+    
 
-    /**
-     * 脚本通过 am start MainActivity 拉起此弹窗。
-     * 有嫌疑应用时脚本已执行反复冻结，弹窗只做告知；解冻统一走「冻结管理」。
-     */
+
+
     public static void handleAlert(Activity activity) {
         try {
             Intent intent = activity.getIntent();
             if (intent == null) return;
-            String attacker = intent.getStringExtra("self_defense_attacker");
-            String confidence = intent.getStringExtra("self_defense_confidence");
             String reason = intent.getStringExtra("self_defense_reason");
-            String action = intent.getStringExtra("self_defense_action");
-            if (attacker == null && reason == null) return;
-
-            String shownAttacker = (attacker == null || attacker.isEmpty()) ? "未定位" : attacker;
-            // 旧版 watchdog 可能只把嫌疑应用列出来、action=warn；这里补一次强制冻结。
-            if (!"freeze".equals(action) && attacker != null && !attacker.isEmpty()) {
-                if (freezeSuspectsNow(attacker)) {
-                    action = "freeze";
-                }
-            }
-            StringBuilder msg = new StringBuilder();
-            msg.append("检测到游龙被异常关闭/冻结。\n\n");
-            msg.append("嫌疑应用：").append(shownAttacker).append("\n");
-            if (confidence != null) msg.append("置信度：").append(confidence).append("\n");
-            if (reason != null) msg.append("依据：").append(reason).append("\n");
-            if ("freeze".equals(action)) {
-                msg.append("\n已对嫌疑应用执行反复冻结（force-stop + pm disable-user）。");
-                msg.append("\n可在 App 首页「冻结管理」中解冻。");
-            } else if (attacker != null && !attacker.isEmpty()) {
-                msg.append("\n已识别到嫌疑应用，但当前运行的是旧自保脚本，未执行冻结。");
-                msg.append("\nApp 会自动清理旧 watchdog 并启动新版；请重新打开护盾。");
-            } else {
-                msg.append("\n未定位到具体可疑应用，本次没有冻结。");
-            }
-            msg.append("\n\n若误判，请到「冻结管理」解冻。");
+            if (reason == null) return;
 
             new AlertDialog.Builder(activity)
                     .setTitle("自保检测")
-                    .setMessage(msg.toString())
+                    .setMessage("检测到游龙安全护盾被停止/冻结，已强制恢复。")
                     .setPositiveButton("知道了", null)
                     .show();
 
@@ -463,5 +683,3 @@ public final class SelfDefense {
         }
     }
 }
-
-

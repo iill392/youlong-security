@@ -1,9 +1,12 @@
+// 界面逻辑
 package com.youlong.hd;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
@@ -19,6 +22,7 @@ import android.view.ViewGroup;
 import android.widget.BaseAdapter;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
@@ -31,16 +35,20 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
-/**
- * 全屏「添加白名单」页面（2026-10-30）。
- *
- * 性能要点：
- *   · ListView + convertView 回收，不再把 150+ 个 LinearLayout 一次性塞进 ScrollView；
- *   · 勾选只 notifyDataSetChanged，不重建页面；
- *   · 应用列表和图标在后台线程加载，进入页面先显示「加载中」。
- */
+
+
+
+
+
+
+
+
 public class WhitelistPickerActivity extends Activity {
 
     private static final int COLOR_BG = 0xFFF5F6F8;
@@ -55,6 +63,10 @@ public class WhitelistPickerActivity extends Activity {
     private final Set<String> selected = new HashSet<>();
     private final List<AppItem> allApps = new ArrayList<>();
     private final List<AppItem> visibleApps = new ArrayList<>();
+    
+    private final Map<String, Drawable> iconCache = new ConcurrentHashMap<>();
+    private final Set<String> loadingIcons = Collections.synchronizedSet(new HashSet<>());
+    private final ExecutorService iconExecutor = Executors.newFixedThreadPool(2);
 
     private ListView listView;
     private AppAdapter adapter;
@@ -63,15 +75,17 @@ public class WhitelistPickerActivity extends Activity {
     private TextView submitView;
     private EditText searchInput;
     private String query = "";
+    private boolean loadFinished = false;
 
     private static class AppItem {
         String packageName;
         String label;
-        Drawable icon;
     }
 
     private static class ViewHolder {
         CheckBox check;
+        FrameLayout iconWrap;
+        TextView avatar;
         ImageView icon;
         TextView name;
         TextView pkg;
@@ -251,18 +265,14 @@ public class WhitelistPickerActivity extends Activity {
                 try {
                     for (ApplicationInfo app : pm.getInstalledApplications(0)) {
                         if (app.packageName.equals(getPackageName())) continue;
+                        
                         if ((app.flags & ApplicationInfo.FLAG_SYSTEM) != 0
-                                && (app.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0) {
+                                || (app.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0) {
                             continue;
                         }
                         AppItem item = new AppItem();
                         item.packageName = app.packageName;
                         item.label = app.loadLabel(pm).toString();
-                        try {
-                            item.icon = app.loadIcon(pm);
-                        } catch (Throwable ignored) {
-                            item.icon = null;
-                        }
                         loaded.add(item);
                     }
                     Collections.sort(loaded, new Comparator<AppItem>() {
@@ -272,10 +282,19 @@ public class WhitelistPickerActivity extends Activity {
                     });
                 } catch (Throwable ignored) {
                 }
+                if (loaded.isEmpty()) {
+                    loaded.addAll(loadLauncherApps());
+                    Collections.sort(loaded, new Comparator<AppItem>() {
+                        @Override public int compare(AppItem a, AppItem b) {
+                            return a.label.compareToIgnoreCase(b.label);
+                        }
+                    });
+                }
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
                         if (isFinishing()) return;
+                        loadFinished = true;
                         allApps.clear();
                         allApps.addAll(loaded);
                         applyFilter();
@@ -283,6 +302,36 @@ public class WhitelistPickerActivity extends Activity {
                 });
             }
         }, "Whitelist-App-Loader").start();
+    }
+
+    
+
+
+
+    private List<AppItem> loadLauncherApps() {
+        List<AppItem> list = new ArrayList<>();
+        try {
+            Intent it = new Intent(Intent.ACTION_MAIN);
+            it.addCategory(Intent.CATEGORY_LAUNCHER);
+            List<ResolveInfo> infos = pm.queryIntentActivities(it, 0);
+            Set<String> seen = new HashSet<>();
+            for (ResolveInfo ri : infos) {
+                if (ri.activityInfo == null || ri.activityInfo.applicationInfo == null) continue;
+                ApplicationInfo app = ri.activityInfo.applicationInfo;
+                String pkg = app.packageName;
+                if (pkg == null || pkg.equals(getPackageName()) || !seen.add(pkg)) continue;
+                if ((app.flags & ApplicationInfo.FLAG_SYSTEM) != 0
+                        || (app.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0) {
+                    continue;
+                }
+                AppItem item = new AppItem();
+                item.packageName = pkg;
+                item.label = ri.loadLabel(pm).toString();
+                list.add(item);
+            }
+        } catch (Throwable ignored) {
+        }
+        return list;
     }
 
     private void applyFilter() {
@@ -298,14 +347,22 @@ public class WhitelistPickerActivity extends Activity {
         }
         adapter.notifyDataSetChanged();
         if (visibleApps.isEmpty() && allApps.isEmpty()) {
-            countView.setText("加载中…");
+            countView.setText(loadFinished
+                    ? "未读取到应用，请返回首页检查读取应用列表权限"
+                    : "加载中…");
         }
         updateFooter();
     }
 
     private void updateFooter() {
         int total = visibleApps.size();
-        countView.setText(allApps.isEmpty() ? "加载中…" : ("已选 " + selected.size() + " 个 / " + total + " 个应用"));
+        if (allApps.isEmpty()) {
+            countView.setText(loadFinished
+                    ? "未读取到应用，请返回首页检查读取应用列表权限"
+                    : "加载中…");
+        } else {
+            countView.setText("已选 " + selected.size() + " 个 / " + total + " 个应用");
+        }
         boolean allSelected = total > 0;
         for (AppItem item : visibleApps) {
             if (!selected.contains(item.packageName)) {
@@ -343,14 +400,27 @@ public class WhitelistPickerActivity extends Activity {
                 h.check.setFocusable(false);
                 row.addView(h.check);
 
-                h.icon = new ImageView(WhitelistPickerActivity.this);
-                h.icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                h.iconWrap = new FrameLayout(WhitelistPickerActivity.this);
                 int s = dp(34);
                 LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(s, s);
                 ip.leftMargin = dp(4);
                 ip.rightMargin = dp(10);
-                h.icon.setLayoutParams(ip);
-                row.addView(h.icon);
+                h.iconWrap.setLayoutParams(ip);
+
+                h.avatar = new TextView(WhitelistPickerActivity.this);
+                h.avatar.setTextColor(Color.WHITE);
+                h.avatar.setTextSize(14);
+                h.avatar.setTypeface(null, Typeface.BOLD);
+                h.avatar.setGravity(Gravity.CENTER);
+                h.iconWrap.addView(h.avatar, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+                h.icon = new ImageView(WhitelistPickerActivity.this);
+                h.icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                h.icon.setVisibility(View.GONE);
+                h.iconWrap.addView(h.icon, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                row.addView(h.iconWrap);
 
                 LinearLayout textCol = new LinearLayout(WhitelistPickerActivity.this);
                 textCol.setOrientation(LinearLayout.VERTICAL);
@@ -380,25 +450,89 @@ public class WhitelistPickerActivity extends Activity {
             h.name.setText(item.label);
             h.pkg.setText(item.packageName);
             h.check.setChecked(selected.contains(item.packageName));
-            if (item.icon != null) {
-                h.icon.setVisibility(View.VISIBLE);
-                h.icon.setImageDrawable(item.icon);
-            } else {
-                h.icon.setVisibility(View.GONE);
-            }
+            String letter = item.label == null || item.label.isEmpty()
+                    ? "?" : item.label.substring(0, 1).toUpperCase(Locale.getDefault());
+            h.avatar.setText(letter);
+            h.avatar.setBackground(roundRect(
+                    avatarColor(Math.abs(item.packageName.hashCode()) % 8), 17, 0, 0));
+            bindIcon(h, item.packageName);
             return convertView;
+        }
+
+        private void bindIcon(ViewHolder h, String pkg) {
+            h.iconWrap.setTag(pkg);
+            Drawable cached = iconCache.get(pkg);
+            if (cached != null) {
+                showIcon(h, cached);
+                return;
+            }
+            h.avatar.setVisibility(View.VISIBLE);
+            h.icon.setVisibility(View.GONE);
+            if (!loadingIcons.add(pkg)) return;
+            iconExecutor.execute(() -> {
+                Drawable loaded = null;
+                try {
+                    loaded = pm.getApplicationIcon(pkg);
+                } catch (Throwable ignored) {
+                }
+                if (loaded != null) iconCache.put(pkg, loaded);
+                loadingIcons.remove(pkg);
+                final Drawable result = loaded;
+                runOnUiThread(() -> {
+                    if (isFinishing() || result == null) return;
+                    if (pkg.equals(h.iconWrap.getTag())) showIcon(h, result);
+                });
+            });
+        }
+
+        private void showIcon(ViewHolder h, Drawable icon) {
+            h.icon.setImageDrawable(icon);
+            h.icon.setVisibility(View.VISIBLE);
+            h.avatar.setVisibility(View.GONE);
         }
     }
 
     private void loadCurrentWhitelist() {
         currentWhitelist.clear();
         String raw = prefs.getString("whitelist_pkgs", "");
+        boolean removedSystem = false;
         if (!raw.isEmpty()) {
             for (String p : raw.split(",")) {
                 String t = p.trim();
-                if (!t.isEmpty()) currentWhitelist.add(t);
+                if (t.isEmpty()) continue;
+                
+                
+                if (isSystemPackage(t)) {
+                    removedSystem = true;
+                    continue;
+                }
+                currentWhitelist.add(t);
             }
         }
+        if (removedSystem) {
+            saveCurrentWhitelistOnly();
+            WhitelistActivity.syncToStellarAsync(this);
+        }
+    }
+
+    
+    private boolean isSystemPackage(String pkg) {
+        if (pkg == null || pkg.isEmpty() || pm == null) return false;
+        try {
+            ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+            return (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private void saveCurrentWhitelistOnly() {
+        StringBuilder sb = new StringBuilder();
+        for (String p : currentWhitelist) {
+            if (sb.length() > 0) sb.append(",");
+            sb.append(p);
+        }
+        prefs.edit().putString("whitelist_pkgs", sb.toString()).apply();
     }
 
     private void saveSelected() {
@@ -406,8 +540,14 @@ public class WhitelistPickerActivity extends Activity {
             Toast.makeText(this, "请先选择要加入的应用", Toast.LENGTH_SHORT).show();
             return;
         }
-        Set<String> all = new HashSet<>(currentWhitelist);
-        all.addAll(selected);
+        
+        Set<String> all = new HashSet<>();
+        for (String p : currentWhitelist) {
+            if (!isSystemPackage(p)) all.add(p);
+        }
+        for (String p : selected) {
+            if (!isSystemPackage(p)) all.add(p);
+        }
         StringBuilder sb = new StringBuilder();
         for (String p : all) {
             if (sb.length() > 0) sb.append(",");
@@ -419,9 +559,23 @@ public class WhitelistPickerActivity extends Activity {
         finish();
     }
 
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        iconExecutor.shutdownNow();
+    }
+
     private int getStatusBarHeight() {
         int id = getResources().getIdentifier("status_bar_height", "dimen", "android");
         return id > 0 ? getResources().getDimensionPixelSize(id) : 0;
+    }
+
+    private int avatarColor(int idx) {
+        int[] colors = {
+                0xFF1565C0, 0xFF2E7D32, 0xFFC62828, 0xFF6A1B9A,
+                0xFFE65100, 0xFF00838F, 0xFF4E342E, 0xFF37474F
+        };
+        return colors[idx & 7];
     }
 
     private int dp(int v) {

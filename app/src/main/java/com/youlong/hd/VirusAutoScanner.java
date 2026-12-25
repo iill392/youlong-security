@@ -1,7 +1,7 @@
+// 病毒检测
 package com.youlong.hd;
 
-import android.Manifest;
-import android.annotation.SuppressLint;
+import android.app.ActivityManager;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
@@ -12,34 +12,37 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.provider.Settings;
 import android.util.Log;
 
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
-import androidx.core.content.ContextCompat;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
-/**
- * 病毒特征库后台循环检测（2026-10-24 新增，用户需求）
- * ==========================================================================
- * 需求：内置特权的病毒库要一直在后台循环——每 3 分钟拉一次库，然后扫描已安
- * 装应用；发现与特征库匹配的应用就弹窗「XX 高风险应用，建议立即卸载」，
- * 给「立即卸载 / 稍后处理」两个选项。
- *
- * 性能（2026-10-24 晚追加，用户反馈「检测好慢」）：
- *   · 内容检测只做「可能命中」的工作：整包哈希先按样本 file_size 过滤，库里
- *     没有 DEX 样本就不逐个解压哈希（见 VirusContentDb）；
- *   · 判定结果落盘（virus_verdict_cache），进程重启/下一轮直接复用；
- *   · 一轮扫描用 2–3 个线程并行（每个应用仍是独立 ZipFile，线程安全）；
- *   · 新装/更新应用由 VirusInstallReceiver 立即扫单个包，不必等 3 分钟轮询；
- *   · 单轮预算 45 秒，扫不完记游标下轮继续。
- * ==========================================================================
- */
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 public final class VirusAutoScanner {
 
     private static final String TAG = "VirusAutoScanner";
@@ -47,33 +50,54 @@ public final class VirusAutoScanner {
     private static final String PREF = "virus_auto_scan";
     private static final String K_ALERTED_PREFIX = "alerted_";
 
-    /** 通知渠道（全屏通知兜底用）。 */
+    
     private static final String CHANNEL_ID = "virus_db_alert";
 
-    /** 单轮扫描预算：超时就停，下一轮从游标处继续。 */
+    
     private static final long SCAN_BUDGET_MS = 45000L;
 
-    /** 安装后单包扫描预算（只扫一个应用，给宽一点）。 */
+    
     private static final long SINGLE_SCAN_BUDGET_MS = 15000L;
 
     private static final AtomicBoolean RUNNING = new AtomicBoolean(false);
-    /** 下一轮从这里开始（安装列表可能很长，避免总扫前几个大应用）。 */
+    
     private static final AtomicInteger CURSOR = new AtomicInteger(0);
-    /** 弹窗/去重的串行锁：全量扫描与安装广播可能同时命中同一个包。 */
+    
     private static final Object ALERT_LOCK = new Object();
+
+    
+    private static Set<String> effectiveWhitelist(Context ctx) {
+        Set<String> out = new HashSet<>(WhitelistActivity.DEFAULT_TRUSTED_PKGS);
+        try {
+            out.addAll(WhitelistPolicy.parseCsv(ctx.getSharedPreferences("shield_prefs", Context.MODE_PRIVATE)
+                    .getString("whitelist_pkgs", "")));
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    public static boolean isWhitelisted(Context ctx, String pkg) {
+        return ctx != null && WhitelistPolicy.contains(effectiveWhitelist(ctx), pkg);
+    }
+
+    
+
+
+
+    private static volatile Set<String> A11Y_PKGS = Collections.emptySet();
 
     private VirusAutoScanner() {}
 
-    // ======================================================================
-    // 全量扫描（3 分钟循环）
-    // ======================================================================
+    
+    
+    
 
-    /**
-     * 执行一轮后台检测（阻塞，必须在后台线程调用）。
-     *
-     * <p>由 {@link VirusContentDb} 的 3 分钟定时任务在刷新特征库之后调用；
-     * 也可在其它后台任务里手动调用（单飞，重复调用会被忽略）。
-     */
+    
+
+
+
+
+
     public static void scanOnce(final Context ctx) {
         if (ctx == null) return;
         if (!RUNNING.compareAndSet(false, true)) {
@@ -83,12 +107,9 @@ public final class VirusAutoScanner {
         final Context app = ctx.getApplicationContext() != null
                 ? ctx.getApplicationContext() : ctx;
         try {
-            if (!VirusContentDb.isReady(app)) {
-                Log.d(TAG, "特征库未就绪，本轮跳过");
-                return;
-            }
-
+            
             final PackageManager pm = app.getPackageManager();
+            A11Y_PKGS = readA11yPkgs(app);
             List<ApplicationInfo> installed = pm.getInstalledApplications(PackageManager.GET_META_DATA);
             if (installed == null || installed.isEmpty()) return;
 
@@ -146,15 +167,22 @@ public final class VirusAutoScanner {
                 }
             }
 
+            rearmLockerHijack(app);
             Hit hit = found.get();
             if (hit != null) {
                 CURSOR.set((start + hit.index + 1) % size);
                 synchronized (ALERT_LOCK) {
-                    if (markAlerted(app, hit.pkg)) {
+                    
+                    if (isWhitelisted(app, hit.pkg)) return;
+                    boolean firstAlert = markAlerted(app, hit.pkg);
+                    if (firstAlert) {
                         VirusContentDb.onPackageMatched(app, hit.pkg);
                         Log.w(TAG, "发现高风险应用: " + hit.pkg + "（" + hit.label + "）→ " + hit.reason);
-                        // V5：自动扫描不再拉 VirusAlertActivity 弹窗。
-                        // 弹出提示统一交给 ProtectService 的自动拦截，避免两套弹窗冲突。
+                        
+                        
+                    }
+                    if (hit.reason != null && hit.reason.startsWith("内容特征命中")) {
+                        requestNeutralize(app, hit.pkg);
                     }
                 }
                 return;
@@ -174,21 +202,20 @@ public final class VirusAutoScanner {
         }
     }
 
-    // ======================================================================
-    // 新装/更新应用的单包扫描（安装广播触发）
-    // ======================================================================
+    
+    
+    
 
-    /**
-     * 只检测一个包（新装/更新时调用），命中就弹窗。
-     * 不必等 3 分钟全量轮询；也不受全量扫描的游标影响。
-     */
+    
+
+
+
     public static void scanPackage(final Context ctx, final String pkg) {
         if (ctx == null || pkg == null || pkg.isEmpty()) return;
         final Context app = ctx.getApplicationContext() != null
                 ? ctx.getApplicationContext() : ctx;
         try {
-            if (!VirusContentDb.isReady(app)) return;
-
+            
             PackageManager pm = app.getPackageManager();
             ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
             if (shouldSkip(app, ai)) return;
@@ -196,16 +223,33 @@ public final class VirusAutoScanner {
             long deadline = System.currentTimeMillis() + SINGLE_SCAN_BUDGET_MS;
             String label = labelOf(pm, ai);
             String reason = matchReason(app, pkg, label, deadline);
+            
+            
             if (reason == null) {
-                // 应用更新后不再命中：从内置特权黑名单里移除（下次快照重推）
+                try {
+                    VirusContentDb.Verdict v = VirusContentDb.inspectApk(app, pkg, deadline);
+                    if (v != null && v.level == VirusContentDb.BLOCK) {
+                        reason = "内容特征命中：" + v.reason;
+                    }
+                } catch (Throwable tr) {
+                    Log.w(TAG, "新装应用内容检测失败: " + pkg, tr);
+                }
+            }
+            if (reason == null) {
+                
                 VirusContentDb.removeMatchedPackage(app, pkg);
                 return;
             }
             synchronized (ALERT_LOCK) {
-                if (markAlerted(app, pkg)) {
+                if (isWhitelisted(app, pkg)) return;
+                boolean firstAlert = markAlerted(app, pkg);
+                if (firstAlert) {
                     VirusContentDb.onPackageMatched(app, pkg);
                     Log.w(TAG, "新装应用命中黑名单: " + pkg + "（" + label + "）→ " + reason);
-                    // V5：不再弹 VirusAlertActivity；自动拦截统一由 ProtectService 处理。
+                    
+                }
+                if (reason != null && reason.startsWith("内容特征命中")) {
+                    requestNeutralize(app, pkg);
                 }
             }
         } catch (Throwable tr) {
@@ -213,12 +257,12 @@ public final class VirusAutoScanner {
         }
     }
 
-    /** 一个命中结果。 */
+    
     private static final class Hit {
         final String pkg;
         final String label;
         final String reason;
-        /** 在 candidates 里的绝对下标（用于推进游标）。 */
+        
         final int index;
 
         Hit(String pkg, String label, String reason, int index) {
@@ -229,13 +273,13 @@ public final class VirusAutoScanner {
         }
     }
 
-    // ======================================================================
-    // 判定
-    // ======================================================================
+    
+    
+    
 
-    /** @return 命中原因；未命中返回 null */
+    
     private static String matchReason(Context ctx, String pkg, String label, long deadline) {
-        // 2026-10-25：黑名单只来自 safe1/safe2（包名）+ mingcheng1/2（名称）
+        
         try {
             VirusDb.Data db = VirusDb.get(ctx);
             if (db != null && db.isBlacklisted(pkg, label)) {
@@ -244,14 +288,184 @@ public final class VirusAutoScanner {
         } catch (Throwable tr) {
             Log.w(TAG, "黑名单比对失败: " + pkg, tr);
         }
+        
+        try {
+            if (A11Y_PKGS.contains(pkg)) {
+                VirusContentDb.Verdict v = VirusContentDb.inspectApk(ctx, pkg, deadline);
+                if (v != null && v.level == VirusContentDb.BLOCK) {
+                    return "内容特征命中：" + v.reason;
+                }
+            }
+        } catch (Throwable tr) {
+            Log.w(TAG, "内容检测失败: " + pkg, tr);
+        }
         return null;
+    }
+
+    
+
+
+
+
+    private static void requestNeutralize(Context ctx, String pkg) {
+        if (isWhitelisted(ctx, pkg)) return;
+        try {
+            PhoenixProbeService.activateLockerHijack(ctx, pkg);
+            neutralizeLockerPackage(ctx, pkg);
+        } catch (Throwable tr) {
+            Log.w(TAG, "开启锁机样本独立 fake 失败: " + pkg, tr);
+        }
+    }
+
+    
+    public static void neutralizeLockerPackage(Context ctx, String pkg) {
+        if (ctx == null) return;
+        if (isWhitelisted(ctx, pkg)) return;
+        try {
+            String safePkg = pkg == null ? "" : pkg.replaceAll("[^A-Za-z0-9._-]", "");
+            boolean localKillAttempted = false;
+            if (!safePkg.isEmpty()) {
+                if (safePkg.equals(AdSkipService.getCurrentPackage())
+                        && AdSkipService.moveHomeForLocker()) {
+                    try { Thread.sleep(250L); } catch (InterruptedException ignored) {}
+                }
+                try {
+                    ActivityManager am = (ActivityManager)
+                            ctx.getSystemService(Context.ACTIVITY_SERVICE);
+                    if (am != null) {
+                        am.killBackgroundProcesses(safePkg);
+                        localKillAttempted = true;
+                    }
+                } catch (Throwable ignored) {}
+            }
+            if (!StellarUtils.isStellarAvailable() || !StellarUtils.hasStellarPermission()) {
+                String msg = "周期停止 " + safePkg + " 内置特权不可用，本地killBackground="
+                        + localKillAttempted;
+                Log.i(TAG, msg);
+                try { RuntimeEventLog.log(ctx, "LOCKER", msg); } catch (Throwable ignored) {}
+                return;
+            }
+            StringBuilder cmd = new StringBuilder();
+            if (!safePkg.isEmpty()) {
+                cmd.append("am force-stop ").append(safePkg).append(" >/dev/null 2>&1; ");
+            }
+            cmd.append("for n in ball guard watchdog a11y_block hunt hunt_keeper suppress; do ");
+            cmd.append("for p in $(pidof $n 2>/dev/null); do kill -9 $p 2>/dev/null; done; done; ");
+            cmd.append("rm -rf /data/local/tmp/miozhi_ball; ");
+            cmd.append("echo YL_LOCKER_NEUTRALIZED");
+            String out = StellarUtils.runCommand(cmd.toString(), 3000);
+            String msg = "周期停止 " + safePkg + " 本地killBackground=" + localKillAttempted
+                    + " Stellar=" + (out == null ? "" : out.trim());
+            Log.i(TAG, msg);
+            try { RuntimeEventLog.log(ctx, "LOCKER", msg); } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {}
+    }
+
+    
+    public static void sweepMatchedLockers(Context ctx) {
+        if (ctx == null) return;
+        try {
+            for (String p : VirusContentDb.matchedPackages(ctx)) {
+                if (p != null && !p.isEmpty() && !isWhitelisted(ctx, p)) neutralizeLockerPackage(ctx, p);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    
+    public static void onForegroundPackage(Context ctx, String pkg) {
+        if (ctx == null || pkg == null || pkg.isEmpty()) return;
+        try {
+            if (pkg.equals(ctx.getPackageName())) return;
+            if (isWhitelisted(ctx, pkg)) return;
+            boolean locker = VirusContentDb.isMatchedPackage(ctx, pkg)
+                    || PrivateAdbScanner.isLockerFamilyApk(ctx, pkg);
+            if (locker) forceLockerHijack(ctx, pkg);
+        } catch (Throwable ignored) {}
+    }
+
+    
+    public static void showPeriodicLockerAlert(Context ctx) {
+        if (ctx == null) return;
+        try {
+            
+            PhoenixCommandGuardOverlay.dismissLockerBlockedContainingWhitelist(ctx);
+            java.util.List<String> names = new java.util.ArrayList<>();
+            java.util.List<String> packages = new java.util.ArrayList<>();
+            android.content.pm.PackageManager pm = ctx.getPackageManager();
+            java.util.Set<String> whitelist = effectiveWhitelist(ctx);
+            for (String p : VirusContentDb.matchedPackages(ctx)) {
+                if (whitelist.contains(p)) continue;
+                try {
+                    android.content.pm.ApplicationInfo ai = pm.getApplicationInfo(p, 0);
+                    CharSequence label = pm.getApplicationLabel(ai);
+                    String name = label == null ? p : label.toString().trim();
+                    if (name.isEmpty()) name = p;
+                    if (!names.contains(name)) names.add(name);
+                    if (!packages.contains(p)) packages.add(p);
+                } catch (Throwable ignored) {}
+            }
+            if (names.isEmpty()) return;
+            String appNames = android.text.TextUtils.join("、", names);
+            boolean shown = PhoenixCommandGuardOverlay.showLockerBlocked(ctx, appNames,
+                    "检测到可能为超高级窃取用户隐私，偷偷上传、用户资料与账户密码等行为。我们已强行阻止。",
+                    packages.toArray(new String[0]));
+            String msg = "周期告警 每10秒 命中=" + packages + " 已显示=" + shown;
+            Log.i(TAG, msg);
+            try { RuntimeEventLog.log(ctx, "LOCKER", msg); } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {}
+    }
+
+    
+    public static void rearmLockerHijack(Context ctx) {
+        if (ctx == null) return;
+        try {
+            for (String p : VirusContentDb.matchedPackages(ctx)) {
+                if (p != null && !p.isEmpty() && !isWhitelisted(ctx, p)) {
+                    PhoenixProbeService.activateLockerHijack(ctx, p);
+                    neutralizeLockerPackage(ctx, p);
+                }
+            }
+        } catch (Throwable tr) {
+            Log.w(TAG, "重新武装锁机 fake 失败", tr);
+        }
+    }
+
+    
+    public static void forceLockerHijack(Context ctx, String pkg) {
+        if (ctx == null || pkg == null || pkg.isEmpty()) return;
+        if (isWhitelisted(ctx, pkg)) return;
+        try {
+            VirusContentDb.onPackageMatched(ctx, pkg);
+            requestNeutralize(ctx, pkg);
+        } catch (Throwable tr) {
+            Log.w(TAG, "强制锁机 fake 失败", tr);
+        }
+    }
+
+    
+    private static Set<String> readA11yPkgs(Context ctx) {
+        Set<String> out = new HashSet<>();
+        try {
+            String cur = Settings.Secure.getString(ctx.getContentResolver(),
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            if (cur != null) {
+                for (String entry : cur.split(":")) {
+                    String e = entry == null ? "" : entry.trim();
+                    int slash = e.indexOf('/');
+                    if (slash > 0) out.add(e.substring(0, slash));
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
     }
 
     private static boolean shouldSkip(Context ctx, ApplicationInfo ai) {
         String pkg = ai.packageName;
         if (pkg.equals(ctx.getPackageName())) return true;
+        if (isWhitelisted(ctx, pkg)) return true;
         if ("com.youlong.tool".equals(pkg) || "com.youlong.zoo".equals(pkg)) return true;
-        // 纯系统应用（无更新版）：不可卸载，扫出来也无从处理
+        
         return (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0
                 && (ai.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0;
     }
@@ -267,9 +481,9 @@ public final class VirusAutoScanner {
         return ai.packageName;
     }
 
-    // ======================================================================
-    // 去重（同一应用同一版本只提示一次）
-    // ======================================================================
+    
+    
+    
 
     private static boolean markAlerted(Context ctx, String pkg) {
         try {
@@ -294,25 +508,17 @@ public final class VirusAutoScanner {
         }
     }
 
-    // ======================================================================
-    // V5：自动扫描不再拉 VirusAlertActivity 弹窗，只保留通知兜底
-    // ======================================================================
+    
+    
+    
 
-    /**
-     * 自动扫描命中时的通知兜底。
-     * 不再启动 VirusAlertActivity（那个“检测到高风险应用 / 立即卸载 / 稍后处理”
-     * 弹窗与 ProtectService 的自动拦截冲突）；这里只发普通高优先级通知。
-     */
-    @SuppressLint("MissingPermission") // 已在方法内检查 Android 13+ POST_NOTIFICATIONS，并捕获 SecurityException。
+    
+
+
+
+
     public static void showNotificationOnly(Context ctx, String title, String text) {
         try {
-            // Android 13+ 通知是运行时权限：未授权时直接跳过，避免构建一条永远无法展示的通知。
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                    && ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
-                    != PackageManager.PERMISSION_GRANTED) {
-                Log.i(TAG, "未授予通知权限，跳过自动拦截通知");
-                return;
-            }
             ensureChannel(ctx);
             Intent intent = new Intent(ctx, MainActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
@@ -322,7 +528,7 @@ public final class VirusAutoScanner {
             }
             PendingIntent pi = PendingIntent.getActivity(ctx, 7999, intent, piFlags);
             NotificationCompat.Builder b = new NotificationCompat.Builder(ctx, CHANNEL_ID)
-                    .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                    .setSmallIcon(com.youlong.hd.R.mipmap.ic_launcher)
                     .setContentTitle(title)
                     .setContentText(text)
                     .setStyle(new NotificationCompat.BigTextStyle().bigText(text))
@@ -332,8 +538,6 @@ public final class VirusAutoScanner {
                     .setAutoCancel(true)
                     .setTimeoutAfter(60000L);
             NotificationManagerCompat.from(ctx).notify(7999, b.build());
-        } catch (SecurityException se) {
-            Log.w(TAG, "缺少通知权限，跳过自动拦截通知", se);
         } catch (Throwable tr) {
             Log.w(TAG, "发自动拦截通知失败", tr);
         }

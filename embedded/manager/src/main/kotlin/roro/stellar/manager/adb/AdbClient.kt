@@ -27,6 +27,7 @@ import javax.net.ssl.SSLSocket
 private const val TAG = "AdbClient"
 private const val CONNECT_TIMEOUT_MILLIS = 3_000
 private const val AUTH_TIMEOUT_MILLIS = 5_000
+private const val IO_TIMEOUT_MILLIS = 20_000
 
 class AdbClient(private val host: String, private val port: Int, private val key: AdbKey) : Closeable {
 
@@ -71,21 +72,38 @@ class AdbClient(private val host: String, private val port: Int, private val key
             useTls = true
 
             message = read()
-        } else if (message.command == A_AUTH) {
-            if (message.command != A_AUTH && message.arg0 != ADB_AUTH_TOKEN) error("不是 A_AUTH ADB_AUTH_TOKEN")
-            write(A_AUTH, ADB_AUTH_SIGNATURE, 0, key.sign(message.data))
-
-            message = read()
-            if (message.command != A_CNXN) {
-                write(A_AUTH, ADB_AUTH_RSAPUBLICKEY, 0, key.adbPublicKey)
-                message = read()
+            // 2026-11-28：TLS 分支同样要处理 A_AUTH。真实 adbd 在 STLS/TLS
+            // 握手后仍会先发 A_AUTH(token)，旧代码直接期望 A_CNXN，连接真实
+            // 无线调试端口时必然抛“不是 A_CNXN”，激活失败。
+            if (message.command == A_AUTH) {
+                message = handleAuth(message)
             }
+        } else if (message.command == A_AUTH) {
+            message = handleAuth(message)
         }
 
         if (message.command != A_CNXN) error("不是 A_CNXN")
 
-        socket.soTimeout = 0
-        if (useTls) tlsSocket.soTimeout = 0
+        // 启动命令内部最坏约 9 秒；20 秒仍可完成，但对端只回 OKAY 不发 WRTE/CLSE 时会抛超时并重试。
+        socket.soTimeout = IO_TIMEOUT_MILLIS
+        if (useTls) tlsSocket.soTimeout = IO_TIMEOUT_MILLIS
+    }
+
+
+    /** 处理 adbd 的 A_AUTH 握手：签名 → 必要时发公钥 → 等 A_CNXN。 */
+    private fun handleAuth(first: AdbMessage): AdbMessage {
+        var msg = first
+        if (msg.arg0 != ADB_AUTH_TOKEN) {
+            error("不是 A_AUTH ADB_AUTH_TOKEN")
+        }
+        val token = msg.data ?: error("A_AUTH 缺少 token")
+        write(A_AUTH, ADB_AUTH_SIGNATURE, 0, key.sign(token))
+        msg = read()
+        if (msg.command != A_CNXN) {
+            write(A_AUTH, ADB_AUTH_RSAPUBLICKEY, 0, key.adbPublicKey)
+            msg = read()
+        }
+        return msg
     }
 
     fun shellCommand(command: String, listener: ((ByteArray) -> Unit)?) {
@@ -229,15 +247,14 @@ class AdbClient(private val host: String, private val port: Int, private val key
     }
 
     override fun close() {
+        // 先优雅关闭 TLS 层，再关裸 socket；反序会让 adbd 把下一次连接 reset。
+        if (useTls) {
+            runCatching { tlsOutputStream?.close() }
+            runCatching { tlsInputStream?.close() }
+            runCatching { tlsSocket?.close() }
+        }
         runCatching { plainInputStream.close() }
         runCatching { plainOutputStream.close() }
         runCatching { socket.close() }
-
-        if (useTls) {
-            runCatching { tlsInputStream.close() }
-            runCatching { tlsOutputStream.close() }
-            runCatching { tlsSocket.close() }
-        }
     }
 }
-

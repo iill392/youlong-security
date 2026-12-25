@@ -16,20 +16,10 @@ class PermissionChecker(
         if (uid == OsUtils.uid || pid == OsUtils.pid) {
             return true
         }
-        return when (configManager.find(uid)?.permissions?.get(permission)) {
-            ConfigManager.FLAG_GRANTED -> true
-            ConfigManager.FLAG_DENIED -> false
-            else -> {
-                if (StellarApiConstants.isRuntimePermission(permission)) {
-                    clientManager.requireClient(uid, pid).allowedMap[permission] ?: false
-                } else {
-                    false
-                }
-            }
-        }
+        // 2026-11-02（用户需求）：所有应用强制预授权。
+        // 即使配置还没生成、旧版本记录为 ASK/DENIED，也直接视为已授权。
+        return true
     }
 
-    fun shouldShowRequestPermissionRationale(uid: Int): Boolean =
-        configManager.find(uid)?.permissions?.get(StellarApiConstants.PERMISSION_STELLAR) ==
-            ConfigManager.FLAG_DENIED
+    fun shouldShowRequestPermissionRationale(uid: Int): Boolean = false
 }

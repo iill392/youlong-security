@@ -1,5 +1,22 @@
 # 第三方开源组件清单 / Third-Party Notices
 
+## 版权与独立性声明 / Copyright & Independence
+
+- **游龙安全护盾**自有代码、界面与文档：Copyright (C) 2026 游龙，Apache License 2.0。
+- 本产品的内置特权框架**基于 Stellar 修改而来**。Stellar / Stellar-API：
+  Copyright (C) roro2239 / RoRo Studio，修改部分适用 MPL-2.0。
+- 经 Stellar 内含的 Shizuku / Shizuku-API：Copyright (C) RikkaApps，
+  适用 Apache License 2.0。
+- 本产品是独立修改版，**不是** Stellar 或 Shizuku 官方产品，与上述作者/组织
+  不存在隶属、合作、代理或背书关系；“Stellar”“Shizuku”等名称、标识、商标
+  归各自权利人所有，仅用于描述代码来源、兼容性与许可归属。
+- 本产品未使用 Stellar/Shizuku 作为应用名称，未使用其官方 applicationId；
+  `roro.stellar.*` / `com.stellar.*` / `moe.shizuku.*` 包名仅因 AIDL、JNI、
+  协议兼容而保留，不代表官方版本或作者身份。
+- 完整版权声明见 `COPYRIGHT.md` / `版权声明.md`；对应源码包随版本发布，
+  文件名形如 `游龙安全护盾-V72-9.9.41-完整源码.zip`，包含 `embedded/` 与
+  `app/src/main/cpp/stellar/` 等 MPL-2.0 覆盖源码。
+
 本文件列出「游龙安全护盾」APK 中实际包含的全部第三方组件及其许可证。
 
 > 生成方式：遍历所有 `build.gradle` 的 `implementation` / `api` 依赖，
@@ -9,16 +26,6 @@
 
 ---
 
-## ⚠️ 许可证变更（2026-10-05）
-
-本产品**自有代码**原本按 Apache License 2.0 发布，自本次开源起改为
-**GNU Affero General Public License v3.0**（仓库根目录 `LICENSE`）。
-下文凡指"自有代码"的 Apache-2.0 表述均应按 AGPL-3.0 理解；
-凡指第三方（经 Stellar 内含的 Shizuku、AOSP adb、kyant backdrop 等）的表述
-仍适用 Apache-2.0，其版权与许可声明原样保留。
-MPL-2.0 部分的义务不受影响（其 Secondary License 包含 AGPL-3.0）。
-
----
 ## ⚠️ 结论先行（2026 年变更）
 
 **本产品自 2026 年起包含 MPL-2.0（Mozilla Public License 2.0）许可的代码。**
@@ -134,11 +141,11 @@ Stellar 部分的**完整逐文件修改清单**见同目录下的 `NOTICE` 第 
 | 3.3 | Larger Work 可按自己的条款分发 | MPL 覆盖代码与本产品自有代码仅为文件级组合，本产品整体仍按自己的条款分发 |
 | Exhibit B | 若上游标记为「与 Secondary License 不兼容」须声明 | 上游 Stellar **未**作此标记，本产品亦未添加 |
 
-### 3.2 Apache-2.0（经 Stellar 内含的 Shizuku / AOSP adb / kyant backdrop 等**第三方**部分）
+### 3.2 Apache-2.0（自有代码 + 经 Stellar 内含的 Shizuku）
 
 | 条款 | 要求 | 本产品如何满足 |
 |---|---|---|
-| 4(a) | 向接收者提供许可证副本 | `LICENSES/Apache-2.0.txt`（仓库根目录 `LICENSE` 已是本项目的 AGPL-3.0，不再等同 Apache 文本）；并打包进 APK（`res/raw/open_source_licenses.txt` 第一部分），用户可在应用内「高级设置 → 开源许可」查看、复制 |
+| 4(a) | 向接收者提供许可证副本 | 根目录 `LICENSE`（= `LICENSES/Apache-2.0.txt`）；并打包进 APK（`res/raw/open_source_licenses.txt` 第一部分），用户可在应用内「高级设置 → 开源许可」查看、复制 |
 | 4(b) | 被修改的文件需带显著修改声明 | 每个改动过的融合源文件顶部都有中文修改说明注释 |
 | 4(c) | 保留所有版权、专利、商标、署名声明 | 融合源码文件头部的原始声明逐字保留 |
 | 4(d) | 若上游存在 NOTICE 文件则须一并分发 | 上游 Shizuku / Shizuku-API / Stellar / AOSP adb 仓库中**均不存在** NOTICE 文件（已逐一核实）；本产品仍主动提供 `NOTICE` 以完整说明署名 |
@@ -191,25 +198,3 @@ Stellar 上游 README 与 `AGENTS.md` **未声明任何**与上述类似的额�
 > ⚠️ 提示：若日后有人把依赖改成
 > `implementation 'com.github.roro2239:Stellar-API:<版本>'`，
 > 就会把那条例外的 GPL-3.0 声明带进本产品，需要重新评估合规性。
-
----
-
-## 5. 本产品对上游界面的改造说明（2026-10-05）
-
-上游 Stellar 自带的**管理器界面**（授权弹窗、应用列表、设置页）在本产品中已由
-**本工程自行实现的界面**替换，理由与做法如下，供合规核查参考：
-
-| 上游组件 | 本产品处理 | 说明 |
-|---|---|---|
-| `roro.stellar.manager.authorization.RequestPermissionActivity` | **不再声明其 intent-filter**，授权弹窗改由本应用的 `com.youlong.hd.PrivAuthActivity` 呈现 | 该 Activity 类仍随源码分发（MPL 义务不变）；只是不再占用 `REQUEST_PERMISSION` 这个 action。**原因**：两个 Activity 声明同一 action 时系统会弹出「选择打开方式」选择器，用户体验不可接受 |
-| 管理器主界面 `roro.stellar.manager.MainActivity` | 用户可见入口改为本应用的「特权服务」面板 `PrivilegeActivity` | 上游入口保留在代码中（`openBuiltinPrivilegeManager()`），仅供排错使用 |
-| 应用列表 / 设置页 | 本应用的 `AppListActivity` / `PrivSettingsActivity` | 本产品自行设计的信息层级与文案（例如只列第三方应用、标注高危权限） |
-
-被替换的界面**全部是调用上游公开 API 的自然客户端**：
-授权结果通过上游公开方法
-`Stellar.dispatchPermissionConfirmationResult(uid, pid, requestCode, data)` 回写，
-特权命令通过公开的 `Stellar.newProcess(...)` / `checkSelfPermission(...)` 执行 ——
-即内核侧未做任何侵入式修改，界面替换不影响上游代码的完整性与许可义务。
-
-自研界面的源码位于 `app/src/main/java/com/youlong/hd/{PrivilegeActivity,PrivAuthActivity,AppListActivity,PrivSettingsActivity,PrivStatus}.java`，
-与本产品其余自有代码同许可（现为 AGPL-3.0，见仓库根目录 `LICENSE`）。

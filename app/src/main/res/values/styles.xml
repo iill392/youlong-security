@@ -32,6 +32,24 @@
         <item name="android:colorAccent">@color/colMain</item>
         <item name="android:navigationBarColor">@color/colMain_1</item>
     </style>
+    <style name="ShapeAppearance.YL.Dialog" parent="@style/ShapeAppearance.Material3.Corner.ExtraLarge">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">28dp</item>
+    </style>
+    <style name="YLRootDialog" parent="@style/Theme.Material3.DayNight.Dialog.Alert">
+        <item name="colorPrimary">@color/colMain</item>
+        <item name="colorOnPrimary">#FFFFFFFF</item>
+        <item name="colorSurface">#FFFFFBFE</item>
+        <item name="colorOnSurface">#FF1C1B1F</item>
+        <item name="colorSurfaceContainerHigh">#FFF3EDF7</item>
+        <item name="colorPrimaryContainer">#FFEADDFF</item>
+        <item name="colorOnPrimaryContainer">#FF21005D</item>
+        <item name="shapeAppearanceCornerExtraLarge">@style/ShapeAppearance.YL.Dialog</item>
+        <item name="shapeAppearanceCornerLarge">@style/ShapeAppearance.YL.Dialog</item>
+        <item name="android:windowMinWidthMajor">80%</item>
+        <item name="android:windowMinWidthMinor">80%</item>
+        <item name="android:windowNoTitle">false</item>
+    </style>
     <style name="AppTheme" parent="@style/AppBaseTheme">
         <item name="android:windowNoTitle">false</item>
         <item name="actionBarTheme">@style/MyApp.ActionBarTheme</item>

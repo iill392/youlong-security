@@ -32,6 +32,62 @@ object CommandWhitelist {
     @Volatile
     private var lastRead = 0L
 
+    /**
+     * 2026-11-02：旧版本曾把系统应用自动写进 command_whitelist.txt。
+     * 新版本在服务端启动时自动清理这些系统包，同时保留用户自己加入的普通应用。
+     */
+    fun cleanupLegacySystemPackages() {
+        try {
+            if (!file.isFile) return
+            val beforeMtime = file.lastModified()
+            val raw = file.readLines()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.startsWith("#") }
+            if (raw.isEmpty()) return
+
+            val system = systemPackages()
+            if (system.isEmpty()) return
+            val kept = raw.filterNot { it in system }
+            if (kept.size == raw.size) return
+
+            // 2026-12-11：唯一临时名 + 写前确认文件没被管理器改过，避免和
+            // PolicyStore 的白名单同步互相覆盖（真机日志里出现过同名 tmp 撞车）。
+            val tmp = File(PATH + ".cleanup.${System.nanoTime()}.tmp")
+            tmp.writeText(kept.joinToString("\n"))
+            if (file.lastModified() != beforeMtime) {
+                tmp.delete()
+                return
+            }
+            if (!tmp.renameTo(file)) {
+                file.writeText(kept.joinToString("\n"))
+                tmp.delete()
+            }
+            cached = kept.toSet()
+            lastRead = System.currentTimeMillis()
+        } catch (_: Throwable) {
+            // 清理失败不影响命令拦截；下次启动/管理器同步还会重试。
+        }
+    }
+
+    /** 通过 shell 的 pm 列出系统应用；失败返回空集合，绝不据此清空白名单。 */
+    private fun systemPackages(): Set<String> {
+        return try {
+            val process = ProcessBuilder("sh", "-c", "pm list packages -s")
+                .redirectErrorStream(true)
+                .start()
+            val output = process.inputStream.bufferedReader().use { it.readText() }
+            process.waitFor()
+            output.lineSequence()
+                .map { it.trim() }
+                .filter { it.startsWith("package:") }
+                .map { it.removePrefix("package:") }
+                .filter { it.isNotEmpty() }
+                .toSet()
+        } catch (_: Throwable) {
+            emptySet()
+        }
+    }
+
     fun contains(packageName: String?): Boolean {
         if (packageName.isNullOrEmpty()) return false
         val now = System.currentTimeMillis()

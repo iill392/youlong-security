@@ -1,21 +1,4 @@
-// ============================================================
-
-// YouLong Crypto Core (Self-Implemented, Zero Dependencies)
-// ============================================================
-
-
-
-
-
-
-//
-
-
-//
-
-
-// ============================================================
-
+// 业务逻辑
 #ifndef YOULONG_CRYPTO_CORE_H
 #define YOULONG_CRYPTO_CORE_H
 
@@ -37,22 +20,10 @@ static void secure_clear(void* p, size_t n) {
     while (n--) *vp++ = 0;
 }
 
-// ============================================================
-
-// ============================================================
-
-// ----------------------------------------------------------------------------
 
 
 
 
-//
-
-
-
-
-
-// ----------------------------------------------------------------------------
 
 
 static const uint8_t MASK_ORIGIN[16] = {
@@ -62,17 +33,17 @@ static const uint8_t MASK_ORIGIN[16] = {
 
 
 static const uint8_t SEED_KEY_CIPHER[16] = {
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+    0xCB, 0x47, 0x76, 0x0F, 0x33, 0xBB, 0xE8, 0x51,
+    0xE2, 0x03, 0x0C, 0x21, 0x87, 0x1B, 0xED, 0x43
 };
 
 
 static const uint8_t HMAC_SALT_CIPHER[16] = {
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+    0x34, 0xA3, 0x80, 0x4B, 0x06, 0x5E, 0xF3, 0x59,
+    0x0B, 0xD1, 0x88, 0x4B, 0x2F, 0xF4, 0x73, 0xC4
 };
 
-// mask_byte(i) = MASK_ORIGIN[i] ^ MASK_ORIGIN[(i+7)%16] ^ 0x3D
+
 static uint8_t mask_byte(int i) {
     return (uint8_t)(MASK_ORIGIN[i] ^ MASK_ORIGIN[(i + 7) % 16] ^ 0x3D);
 }
@@ -94,9 +65,9 @@ static const uint8_t* get_hmac_salt() {
     return buf;
 }
 
-// ============================================================
 
-// ============================================================
+
+
 typedef struct {
     uint32_t state[8];
     uint64_t bitlen;
@@ -183,9 +154,9 @@ static void sha256_final(sha256_context* ctx, uint8_t out[32]) {
     }
 }
 
-// ============================================================
 
-// ============================================================
+
+
 static const uint8_t SBOX[256] = {
     0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
     0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
@@ -209,7 +180,7 @@ static uint8_t xtime(uint8_t x) {
     return (uint8_t)((x << 1) ^ ((x & 0x80) ? 0x1b : 0x00));
 }
 
-static void aes256_key_expansion(const uint8_t* key, uint8_t* rk /* 240B */) {
+static void aes256_key_expansion(const uint8_t* key, uint8_t* rk ) {
     for (int i = 0; i < 8; i++) {
         rk[i * 4] = key[i * 4]; rk[i * 4 + 1] = key[i * 4 + 1];
         rk[i * 4 + 2] = key[i * 4 + 2]; rk[i * 4 + 3] = key[i * 4 + 3];
@@ -219,8 +190,8 @@ static void aes256_key_expansion(const uint8_t* key, uint8_t* rk /* 240B */) {
         uint8_t t[4];
         for (int j = 0; j < 4; j++) t[j] = rk[(i - 1) * 4 + j];
         if (i % 8 == 0) {
-            uint8_t tmp = t[0]; t[0] = t[1]; t[1] = t[2]; t[2] = t[3]; t[3] = tmp; // RotWord
-            for (int j = 0; j < 4; j++) t[j] = SBOX[t[j]];                          // SubWord
+            uint8_t tmp = t[0]; t[0] = t[1]; t[1] = t[2]; t[2] = t[3]; t[3] = tmp; 
+            for (int j = 0; j < 4; j++) t[j] = SBOX[t[j]];                          
             t[0] ^= rcon;
             rcon = xtime(rcon);
         } else if (i % 8 == 4) {
@@ -278,14 +249,14 @@ static void aes256_encrypt_block(const uint8_t key[32], const uint8_t in[16], ui
     secure_clear(state, sizeof(state));
 }
 
-// ============================================================
 
 
 
 
 
 
-// ============================================================
+
+
 static void gcm_mul(uint8_t z[16], const uint8_t x[16], const uint8_t y[16]) {
     uint8_t v[16];
     memcpy(v, x, 16);
@@ -295,7 +266,7 @@ static void gcm_mul(uint8_t z[16], const uint8_t x[16], const uint8_t y[16]) {
         if (ybit) {
             for (int j = 0; j < 16; j++) z[j] ^= v[j];
         }
-        uint8_t top = (uint8_t)(v[15] & 1);            // V127 = LSB = byte15 bit0
+        uint8_t top = (uint8_t)(v[15] & 1);            
         
         uint8_t carry = 0;
         for (int j = 0; j < 16; j++) {
@@ -308,10 +279,10 @@ static void gcm_mul(uint8_t z[16], const uint8_t x[16], const uint8_t y[16]) {
     secure_clear(v, sizeof(v));
 }
 
-// ============================================================
 
 
-// ============================================================
+
+
 static void derive_key(const uint8_t* certFp, int fpLen, uint8_t out[32]) {
     const uint8_t* seed = get_seed_key();
     const uint8_t* salt = get_hmac_salt();
@@ -330,12 +301,12 @@ static void derive_key(const uint8_t* certFp, int fpLen, uint8_t out[32]) {
     secure_clear((void*)salt, 16);
 }
 
-// ============================================================
 
 
 
 
-// ============================================================
+
+
 static int aes_gcm_decrypt(const uint8_t* key, const uint8_t* iv,
                            const uint8_t* ciphertext, int ctLen,
                            uint8_t* plaintext, int ptBufLen) {
@@ -343,11 +314,11 @@ static int aes_gcm_decrypt(const uint8_t* key, const uint8_t* iv,
     int encLen = ctLen - 16;
     if (encLen > ptBufLen) return -2;
 
-    uint8_t h[16];                       // H = E_K(0^128)
+    uint8_t h[16];                       
     uint8_t zero[16] = {0};
     aes256_encrypt_block(key, zero, h);
 
-    uint8_t j0[16];                      // J0 = IV || 0x00000001
+    uint8_t j0[16];                      
     memcpy(j0, iv, 12);
     j0[12] = 0; j0[13] = 0; j0[14] = 0; j0[15] = 1;
 
@@ -374,7 +345,7 @@ static int aes_gcm_decrypt(const uint8_t* key, const uint8_t* iv,
     gcm_mul(tmp, x, h);
     memcpy(x, tmp, 16);
 
-    // tag' = E_K(J0) XOR GHASH
+    
     uint8_t tagcalc[16];
     aes256_encrypt_block(key, j0, tagcalc);
     for (int j = 0; j < 16; j++) tagcalc[j] ^= x[j];
@@ -418,4 +389,4 @@ static int aes_gcm_decrypt(const uint8_t* key, const uint8_t* iv,
 }
 #endif
 
-#endif // YOULONG_CRYPTO_CORE_H
+#endif 

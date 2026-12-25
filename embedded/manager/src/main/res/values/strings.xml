@@ -349,6 +349,7 @@
     <string name="wireless_debugging_pairing_channel">Wireless Debugging Pairing</string>
     <string name="pairing_alert_channel">Pairing Alert</string>
     <string name="searching_pairing_service">Searching for pairing service</string>
+    <string name="searching_pairing_port">Scanning for pairing port</string>
     <string name="pairing_success">Pairing successful</string>
     <string name="searching_connect_service">Searching for connection service…</string>
     <string name="pairing_failed_retrying">Pairing failed, retrying…</string>
@@ -386,6 +387,8 @@
     <string name="boot_start_connect_failed">ADB connection failed, retrying…</string>
     <string name="boot_start_prepare_tcpip_failed">ADB TCP/IP preparation failed, retrying…</string>
     <string name="boot_start_binder_timeout">Service start timed out, retrying…</string>
+    <string name="boot_start_repair_needed">Wireless debugging authorization may have expired. Tap to open and re-pair.</string>
+    <string name="boot_start_repair_action">Re-pair</string>
 
     <string name="boot_script_install_success">Boot script created successfully</string>
     <string name="boot_script_install_failed">Failed to create boot script: %s</string>

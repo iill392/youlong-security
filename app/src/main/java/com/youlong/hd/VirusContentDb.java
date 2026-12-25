@@ -1,3 +1,4 @@
+// 病毒检测
 package com.youlong.hd;
 
 import android.content.Context;
@@ -41,58 +42,58 @@ import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
-/**
- * 病毒内容特征库（virus-db.json / virus-db-rules.json）—— 2026-10-24 新增
- *
- * ==========================================================================
- * 与 {@link VirusDb}（包名/名称列表）的关系
- * --------------------------------------------------------------------------
- * 老的 safe1/safe2/anquan1/anquan2 + mian1/mian2/mingcheng1/mingcheng2 仍是
- * 第一道「包名 / 应用名称」快查（{@link VirusDb} 不动）；本类是 yl-tool-data
- * 新增的多信号特征库，用来抓「换包名 + 重签名」的克隆体：
- *
- *   强信号（单独命中即可 BLOCK，allowlist 除外）
- *     · 签名证书 SHA-256（克隆体共用同一 p12 证书）
- *     · APK 整包 SHA-256
- *     · DEX 解压后内容 SHA-256（重签名不变）
- *     · 关键资产 SHA-256（assets/*.p12、arsclib.properties）
- *   高特异字符串 token（≥ high_token_block_min 个才 BLOCK，1 个只 WARN）
- *   弱信号（结构指纹 / 克隆包名形态 / 通用 token）—— 只累计，命中 ≥2 项才 WARN
- *
- * 数据来源（README §2，域名不写死，运行时从 {@link VirusDb#getServerHost()} 取）：
- *   https://&lt;serverHost&gt;/virus-db.json
- *   https://&lt;serverHost&gt;/virus-db-rules.json
- *
- * 拉取策略（README §2/§6）：
- *   带 If-None-Match: &lt;etag&gt;，304 → 不更新；
- *   version 相同且两个 etag 都未变 → 跳过解析；
- *   替换前把旧 raw 存到 *_prev，解析失败自动回滚旧版（新数据不生效）。
- *   两个 raw JSON / etag / version / updated_at / lastFetch 都放在
- *   SharedPreferences（virus_content_db），断网用缓存继续检测。
- *
- * 服务端对接：{@link #snapshotJson(Context)} 生成
- * 「youlong/virus-db/snapshot/1」快照，{@link #pushSnapshot(Context)} 通过内置
- * 特权写入 /data/local/tmp/stellar_guard/virus_db.json（0600），供
- * embedded/server 的 VirusSnapshot.kt 在 Shizuku 会话入口做证书/脚本拦截。
- *
- * 约束：本类所有公开方法都必须「吞异常 + 记日志」，绝不允许把扫描/守护打崩；
- * 解析只用 Android 自带 org.json，不引入任何新依赖。
- * ==========================================================================
- */
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 public final class VirusContentDb {
 
     private static final String TAG = "VirusContentDb";
 
-    // ======================================================================
-    // 常量
-    // ======================================================================
+    
+    
+    
 
-    /** SharedPreferences 名（两个 raw JSON + etag + 版本信息） */
+    
     private static final String PREF = "virus_content_db";
 
     private static final String K_RAW_DB = "raw_db";
     private static final String K_RAW_RULES = "raw_rules";
-    /** 上一版备份（解析失败时回滚用） */
+    
     private static final String K_RAW_DB_PREV = "raw_db_prev";
     private static final String K_RAW_RULES_PREV = "raw_rules_prev";
     private static final String K_ETAG_DB = "etag_db";
@@ -102,76 +103,106 @@ public final class VirusContentDb {
     private static final String K_VERSION = "version";
     private static final String K_UPDATED_AT = "updated_at";
     private static final String K_LAST_FETCH = "last_fetch";
-    /** 2026-10-24 新增：最近一次「同步成功」的时间（供内置特权页面展示） */
+    
     private static final String K_LAST_SUCCESS = "last_success";
     private static final String K_ERROR = "last_error";
 
-    /** 服务器上的两个特征文件（文件名公开，域名走 VirusDb.getServerHost()） */
+    
     private static final String FILE_DB = "virus-db.json";
     private static final String FILE_RULES = "virus-db-rules.json";
 
-    /** 快照 schema（服务端 VirusSnapshot.kt 按它解析，字段名不可改） */
+    
     public static final String SNAPSHOT_SCHEMA = "youlong/virus-db/snapshot/1";
-    /** 快照落地路径：内置特权目录，由服务端经 Binder 原子写入（0644） */
+    
     public static final String SNAPSHOT_PATH = "/data/local/tmp/stellar_guard/virus_db.json";
 
-    /** 判定等级（服务端/扫描页共用） */
+    
     public static final int CLEAN = 0;
     public static final int WARN = 1;
     public static final int BLOCK = 2;
 
-    /** 拉取节流：两次网络拉取至少间隔 30 秒（与 VirusDb 保持一致） */
+    
     private static final long MIN_FETCH_INTERVAL_MS = 30000L;
 
-    /**
-     * 2026-10-24 新增：应用运行期间的定时拉取周期。
-     *
-     * <p>用户要求：只要应用在运行，就每 3 分钟拉取一次病毒特征库。
-     * 由 {@link #startPeriodicRefresh(Context)} 在 Application 主进程里启动；
-     * 服务端返回 ETag 未变时只有 304，流量很小。
-     */
+    
+
+
+
+
+
+
     private static final long PERIODIC_INTERVAL_MS = 3L * 60L * 1000L;
 
-    /** 首次定时拉取的延迟：启动阶段已由 VirusDb.refreshNow 顺带拉过一次，3 分钟后再轮询。 */
+    
     private static final long PERIODIC_INITIAL_DELAY_MS = PERIODIC_INTERVAL_MS;
 
-    /** 整包哈希上限：超过 150MB 跳过该步（避免手动扫描被大游戏卡死） */
+    
     private static final long APK_HASH_MAX_BYTES = 150L * 1024 * 1024;
 
-    /** 高特异 token 扫描总预算：dex + asset 条目字节合计 64MB */
+    
     private static final long TOKEN_SCAN_MAX_BYTES = 64L * 1024 * 1024;
 
-    /** dex 条目：classes.dex / classes2.dex / ... */
+    
     private static final Pattern DEX_ENTRY = Pattern.compile("classes\\d*\\.dex");
 
-    /** 参与 token 扫描的条目后缀（与 yl-tool-data 的 matcher.py 保持一致） */
-    private static final String[] TOKEN_SCAN_SUFFIX = {".dex", ".arsc", ".xml", ".properties"};
+    
+    private static final String[] TOKEN_SCAN_SUFFIX = {".dex", ".arsc", ".xml", ".properties", ".sh"};
 
-    /** 进程内判定缓存上限（避免手动扫描重复读 APK） */
+    
     private static final int VERDICT_CACHE_MAX = 512;
 
-    /** 单次 inspectApk 内部读取缓冲区 */
+    
     private static final int IO_BUFFER = 64 * 1024;
 
-    // ======================================================================
-    // 判定结果
-    // ======================================================================
+    
 
-    /**
-     * 单个 APK 的内容判定结果。
-     *
-     * <p>level 取 {@link #CLEAN} / {@link #WARN} / {@link #BLOCK}；
-     * family 是命中的家族名（如 TerminalDeityUltra）；
-     * reason 是给用户看的中文原因（「哪个家族 + 哪个信号」）。
-     */
+
+
+    private static final String[][] BUILTIN_LOCK_TOKENS = {
+            {"miozhi_ball", "锁机木马"},
+            {"mio.lock.zhi", "锁机木马"},
+            {"mio/lock/zhi", "锁机木马"},
+            {"mio/lock/kill", "锁机木马"},
+            {"ZhiAccessibilityService", "锁机木马"},
+            {"PasswordRequestReceiver", "锁机木马"},
+            {"mio.lock.kill.randomizer", "锁机木马"},
+    };
+
+    private static void addBuiltinTokens(Db d) {
+        if (d == null) return;
+        for (String[] item : BUILTIN_LOCK_TOKENS) {
+            boolean exists = false;
+            for (int i = 0; i < d.highTokens.size(); i++) {
+                if (item[0].equals(d.highTokens.get(i).token)) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) {
+                d.highTokens.add(new TokenEntry(item[0], "block", "locker", item[1]));
+            }
+        }
+    }
+
+    
+    
+    
+
+    
+
+
+
+
+
+
     public static final class Verdict {
         public final int level;
         public final String family;
         public final String reason;
-        /**
-         * 2026-10-24 新增：本次判定是否因时间/字节预算被截断。
-         * true 表示结果不完整（未命中也只能算 CLEAN，不缓存）。
-         */
+        
+
+
+
         public final boolean truncated;
 
         Verdict(int level, String family, String reason, boolean truncated) {
@@ -182,11 +213,11 @@ public final class VirusContentDb {
         }
     }
 
-    // ======================================================================
-    // 内部数据模型（全部按 virus-db.json 的真实字段解析，不臆造）
-    // ======================================================================
+    
+    
+    
 
-    /** 证书特征：certs[]{sha256, action, family(父级补), display_name(父级补)} */
+    
     private static final class CertEntry {
         final String sha256;
         final String action;
@@ -201,7 +232,7 @@ public final class VirusContentDb {
         }
     }
 
-    /** 包名特征（弱信号）：packages[]{package_name, action, family} */
+    
     private static final class PkgEntry {
         final String pkg;
         final String action;
@@ -216,13 +247,13 @@ public final class VirusContentDb {
         }
     }
 
-    /** 整包哈希特征：apk_samples[]{sha256, file_size, action, family} */
+    
     private static final class ApkEntry {
         final String sha256;
         final String action;
         final String family;
         final String displayName;
-        /** 样本 APK 的字节数（-1 = 库未提供）；用于整包哈希前的廉价过滤。 */
+        
         final long fileSize;
 
         ApkEntry(String sha256, String action, String family, String displayName, long fileSize) {
@@ -234,7 +265,7 @@ public final class VirusContentDb {
         }
     }
 
-    /** DEX 内容哈希特征：content.dex_sha256{文件名: sha256}（文件名 + 哈希同时命中） */
+    
     private static final class DexEntry {
         final String name;
         final String sha256;
@@ -251,7 +282,7 @@ public final class VirusContentDb {
         }
     }
 
-    /** 关键资产哈希特征：content.asset_sha256{路径: sha256} */
+    
     private static final class AssetEntry {
         final String path;
         final String sha256;
@@ -268,18 +299,18 @@ public final class VirusContentDb {
         }
     }
 
-    /**
-     * 结构指纹：content.structure{dex_count, frameworks_android_count,
-     * has_arsclib, has_p12_asset}。
-     *
-     * <p>字段缺省用 -1 表示「JSON 未给出」，未给出就不参与比较；
-     * 全部字段一致才算一项弱信号（与 yl-tool-data/matcher.py 的
-     * {@code all(structure.get(k) == v)} 语义一致）。
-     */
+    
+
+
+
+
+
+
+
     private static final class StructSig {
         int dexCount = -1;
         int fwCount = -1;
-        /** -1 未给出 / 0 false / 1 true */
+        
         int hasArsclib = -1;
         int hasP12 = -1;
         String action = "warn";
@@ -295,7 +326,7 @@ public final class VirusContentDb {
         }
     }
 
-    /** 克隆包名形态：content.package_pattern{segments, lengths[], charset} */
+    
     private static final class PkgPattern {
         int segments = -1;
         int[] lengths;
@@ -304,7 +335,7 @@ public final class VirusContentDb {
         String family = "";
         String displayName = "";
 
-        /** 包名分段数 / 各段长度 / 字符集是否与特征一致（弱信号） */
+        
         boolean matches(String pkg) {
             if (pkg == null || pkg.isEmpty()) return false;
             String[] parts = pkg.split("\\.");
@@ -317,7 +348,7 @@ public final class VirusContentDb {
             }
             if (charset != null && !charset.isEmpty()) {
                 if ("a-z".equalsIgnoreCase(charset)) {
-                    // 克隆包名：全小写字母（matcher.py 的 shape.all_lower）
+                    
                     for (String p : parts) {
                         if (p.isEmpty()) return false;
                         for (int i = 0; i < p.length(); i++) {
@@ -337,7 +368,7 @@ public final class VirusContentDb {
         }
     }
 
-    /** 字符串 token：content.string_tokens{high[], low[]} */
+    
     private static final class TokenEntry {
         final String token;
         final boolean ascii;
@@ -362,10 +393,10 @@ public final class VirusContentDb {
         }
     }
 
-    /**
-     * 行为规则（给内置特权的 stdin 脚本审计用）：
-     * families[].behavior_rules[] 与 virus-db-rules.json 的 rules[] 合并，按 id 去重。
-     */
+    
+
+
+
     private static final class Rule {
         String id = "";
         String family = "";
@@ -377,7 +408,7 @@ public final class VirusContentDb {
         String description = "";
     }
 
-    /** IOC（取证/展示用，不参与判定） */
+    
     private static final class Ioc {
         final String type;
         final String value;
@@ -392,7 +423,7 @@ public final class VirusContentDb {
         }
     }
 
-    /** 解析后的整库索引（只读快照，整体替换，读取线程天然拿到一致视图） */
+    
     private static final class Db {
         String schema = "";
         String version = "";
@@ -415,7 +446,7 @@ public final class VirusContentDb {
         final Set<String> allowlistCerts = new HashSet<>();
         final Map<String, Rule> rules = new LinkedHashMap<>();
         final List<Ioc> iocs = new ArrayList<>();
-        /** families[].severity（如 high/medium），保留供展示/审计用 */
+        
         final Map<String, String> familySeverity = new LinkedHashMap<>();
 
         boolean isEmpty() {
@@ -429,7 +460,7 @@ public final class VirusContentDb {
             return highTokens.size() + lowTokens.size();
         }
 
-        /** dex 特征要求「文件名 + 内容哈希」同时命中（与 matcher.py 一致） */
+        
         DexEntry matchDex(String name, String sha256) {
             if (name == null || sha256 == null) return null;
             for (int i = 0; i < dexSamples.size(); i++) {
@@ -440,61 +471,61 @@ public final class VirusContentDb {
         }
     }
 
-    // ======================================================================
-    // 运行状态
-    // ======================================================================
+    
+    
+    
 
     private static final Object LOAD_LOCK = new Object();
     private static final Object FETCH_LOCK = new Object();
     private static final Map<String, Verdict> VERDICT_CACHE = new ConcurrentHashMap<>();
 
-    /** 2026-10-24：判定结果落盘（跨进程重启复用；键里含特征库版本）。 */
+    
     private static final String PREF_VERDICT = "virus_verdict_cache";
     private static final String K_VERDICT_PREFIX = "v_";
-    /** 最近一次 inspectApk 的 Context（remember 落盘用，避免改所有调用点）。 */
+    
     private static volatile Context verdictCtx = null;
-    /** 落盘判定条数（-1 = 尚未初始化）；超过上限时整表清一次，避免无限增长。 */
+    
     private static final AtomicInteger PERSISTED_COUNT = new AtomicInteger(-1);
-    /** 判定落盘的 SharedPreferences 缓存（避免每个应用都 getSharedPreferences）。 */
+    
     private static volatile SharedPreferences verdictPrefs = null;
 
-    /** 内存特征库（null = 尚未解析出任何数据） */
+    
     private static volatile Db cache = null;
     private static volatile boolean loadedFromDisk = false;
     private static volatile boolean refreshing = false;
     private static volatile long lastFetch = 0L;
-    /** 2026-10-24 新增：最近一次同步成功时间（0 = 从未成功） */
+    
     private static volatile long lastSuccess = 0L;
     private static volatile String lastError = "";
-    /** 已成功推送到内置特权的版本号（避免重复 IPC） */
+    
     private static volatile String pushedVersion = "";
-    /** 已成功推送的快照内容签名（包名列表变化也会重推，不只看 version） */
+    
     private static volatile String pushedSignature = "";
 
-    /**
-     * 2026-10-25：宿主扫描命中的应用包名（包名/名称/证书/内容/整包任意信号）。
-     * 这些包名会随快照推给内置特权，服务端按包名把该应用的全部命令拦掉。
-     */
+    
+
+
+
     private static final Set<String> MATCHED_PKGS = ConcurrentHashMap.newKeySet();
     private static final String PREF_MATCHED = "virus_matched_pkgs";
     private static final String K_MATCHED = "matched";
     private static volatile boolean matchedLoaded = false;
 
-    // ---- 2026-10-24 新增：应用运行期间的 3 分钟定时拉取 ----
+    
     private static final AtomicBoolean POLLER_STARTED = new AtomicBoolean(false);
     private static volatile ScheduledExecutorService poller = null;
-    /** 最近一次定时轮询时间（毫秒） */
+    
     private static volatile long lastPollAt = 0L;
-    /** 已执行的定时轮询次数（含 304/失败，便于排障） */
+    
     private static volatile int pollCount = 0;
 
     private VirusContentDb() {}
 
-    // ======================================================================
-    // 对外 API（服务端对接按这些名字调用，不要改名）
-    // ======================================================================
+    
+    
+    
 
-    /** 从 SharedPreferences 加载本地缓存（断网也能继续检测；解析失败自动回滚上一版） */
+    
     public static void loadFromCache(Context ctx) {
         if (ctx == null) return;
         synchronized (LOAD_LOCK) {
@@ -512,7 +543,7 @@ public final class VirusContentDb {
 
                 Db d = parse(rawDb, rawRules);
                 if (d == null && rawDb != null && !rawDb.trim().isEmpty()) {
-                    // 当前版本损坏 → 回滚到 *_prev 备份（README §2/§6）
+                    
                     String prevDb = sp.getString(K_RAW_DB_PREV, "");
                     String prevRules = sp.getString(K_RAW_RULES_PREV, "");
                     Db prev = parse(prevDb, prevRules);
@@ -550,12 +581,12 @@ public final class VirusContentDb {
         }
     }
 
-    /**
-     * 立即拉取并解析两个特征文件（阻塞，必须在后台线程调用）。
-     *
-     * <p>失败/304 都不会清空本地数据；新数据解析失败会回滚旧版。
-     * 成功后顺带把快照推给内置特权（{@link #pushSnapshot(Context)}）。
-     */
+    
+
+
+
+
+
     public static void refreshNow(Context ctx) {
         if (ctx == null) return;
         synchronized (FETCH_LOCK) {
@@ -582,7 +613,7 @@ public final class VirusContentDb {
             HttpResult rRules = httpGet("https://" + host + "/" + FILE_RULES, oldEtagRules);
 
             if (!rDb.ok && !rDb.notModified && !rRules.ok && !rRules.notModified) {
-                // 两个文件都没拿到（离线/服务器异常）→ 保留旧数据，只记录错误
+                
                 lastError = "拉取失败：" + rDb.error + " / " + rRules.error;
                 saveFetchMeta(sp, lastError);
                 Log.w(TAG, lastError);
@@ -592,11 +623,11 @@ public final class VirusContentDb {
             String newDbRaw = (rDb.ok && !rDb.notModified) ? rDb.body : oldDbRaw;
             String newRulesRaw = (rRules.ok && !rRules.notModified) ? rRules.body : oldRulesRaw;
 
-            // version 相同且两个 etag 都未变（都 304 或正文完全一样）→ 跳过解析（README §6）
+            
             boolean dbUnchanged = rDb.notModified || sameText(newDbRaw, oldDbRaw);
             boolean rulesUnchanged = rRules.notModified || sameText(newRulesRaw, oldRulesRaw);
             if (dbUnchanged && rulesUnchanged) {
-                // 正文没变但 etag 可能变了（例如 CDN 重新发布）→ 把新 etag 记下来，省下次流量
+                
                 String etagDb = pickEtag(rDb, oldEtagDb);
                 String etagRules = pickEtag(rRules, oldEtagRules);
                 if (!etagDb.equals(oldEtagDb) || !etagRules.equals(oldEtagRules)) {
@@ -606,7 +637,7 @@ public final class VirusContentDb {
                             .apply();
                 }
                 lastError = "";
-                // 2026-10-24 新增：304/未变化也算一次同步成功（供内置特权页面显示时间）
+                
                 lastSuccess = now;
                 sp.edit().putLong(K_LAST_SUCCESS, now).apply();
                 saveFetchMeta(sp, "");
@@ -622,7 +653,7 @@ public final class VirusContentDb {
                 return;
             }
 
-            // 先解析校验新数据，解析失败 → 不落盘（等价回滚，新数据不生效）
+            
             Db nd = parse(newDbRaw, newRulesRaw);
             if (nd == null) {
                 rollback(sp, oldDbRaw, oldRulesRaw, oldEtagDb, oldEtagRules);
@@ -635,7 +666,7 @@ public final class VirusContentDb {
             String newEtagDb = pickEtag(rDb, oldEtagDb);
             String newEtagRules = pickEtag(rRules, oldEtagRules);
 
-            // 解析成功才替换：先把旧 raw/etag 存到 *_prev（供下次解析失败回滚）
+            
             sp.edit()
                     .putString(K_RAW_DB_PREV, oldDbRaw)
                     .putString(K_RAW_RULES_PREV, oldRulesRaw)
@@ -657,8 +688,8 @@ public final class VirusContentDb {
             lastSuccess = now;
             lastError = "";
             VERDICT_CACHE.clear();
-            // 2026-10-24 性能：特征库版本变了，旧的落盘判定全部作废（键里虽含版本，
-            // 但会无限累积）；直接清掉，后台扫描会按新库重新判定。
+            
+            
             clearPersistedVerdicts(ctx);
             Log.i(TAG, "特征库已更新: version=" + nd.version
                     + " updated_at=" + nd.updatedAt
@@ -674,12 +705,12 @@ public final class VirusContentDb {
         }
     }
 
-    /**
-     * 后台异步拉取（节流 30 秒、单飞：同一时刻只允许一个拉取线程）。
-     *
-     * <p>被节流时不会发网络请求，但会顺带补推一次快照（保证内置特权能拿到
-     * 已缓存的特征库）。
-     */
+    
+
+
+
+
+
     public static void refreshAsync(final Context ctx) {
         if (ctx == null) return;
         if (refreshing) {
@@ -707,19 +738,19 @@ public final class VirusContentDb {
         }, "VirusContentDb-Fetch").start();
     }
 
-    /**
-     * 2026-10-24 新增（用户需求）：应用运行期间每 3 分钟拉取一次病毒特征库。
-     *
-     * <p>只在 Application 主进程调用（由 {@link YouLongApp} 判断进程名后启动），
-     * 避免 :guard 哨兵进程重复请求。定时任务使用 daemon 线程：
-     *   · 进程活着就一直跑；进程退出线程自动结束；
-     *   · 每次都走 {@link #refreshNow(Context)}（内部有锁串行 + ETag/304），
-     *     不会与其它刷新并发写缓存；
-     *   · 单次网络/解析异常被吞掉，下个周期继续；
-     *   · 与手动刷新/启动刷新共用同一份缓存与 etag。
-     *
-     * <p>重复调用是幂等的（AtomicBoolean）。
-     */
+    
+
+
+
+
+
+
+
+
+
+
+
+
     public static void startPeriodicRefresh(final Context ctx) {
         if (ctx == null) return;
         if (!POLLER_STARTED.compareAndSet(false, true)) {
@@ -746,8 +777,8 @@ public final class VirusContentDb {
                     } catch (Throwable tr) {
                         Log.w(TAG, "定时拉取异常（下个周期重试）", tr);
                     }
-                    // 2026-10-24（用户需求）：拉完库立刻做一轮后台检测；下一轮
-                    // 刷新在 3 分钟后，正好形成「请求 → 检测」的持续循环。
+                    
+                    
                     try {
                         VirusAutoScanner.scanOnce(app);
                     } catch (Throwable tr) {
@@ -755,8 +786,8 @@ public final class VirusContentDb {
                     }
                 }
             }, PERIODIC_INITIAL_DELAY_MS, PERIODIC_INTERVAL_MS, TimeUnit.MILLISECONDS);
-            // 启动 30 秒后先补一次检测，不必等到第一次 3 分钟轮询
-            //（此时启动阶段的 VirusDb.refreshNow 通常已经把缓存拉回来了）。
+            
+            
             es.schedule(new Runnable() {
                 @Override
                 public void run() {
@@ -771,47 +802,47 @@ public final class VirusContentDb {
             Log.i(TAG, "已启动黑名单定时拉取 + 后台检测：每 "
                     + (PERIODIC_INTERVAL_MS / 60000L) + " 分钟一次");
         } catch (Throwable tr) {
-            // 定时器创建失败不影响主流程；允许下次再尝试
+            
             POLLER_STARTED.set(false);
             Log.w(TAG, "启动定时拉取失败", tr);
         }
     }
 
-    /** 定时拉取是否已启动（供状态/排障） */
+    
     public static boolean isPeriodicRefreshStarted() {
         return POLLER_STARTED.get();
     }
 
-    /** 定时拉取周期（毫秒），供状态页展示 */
+    
     public static long getPollIntervalMs() {
         return PERIODIC_INTERVAL_MS;
     }
 
-    /** 已执行的定时轮询次数（含 304/失败） */
+    
     public static int getPollCount() {
         return pollCount;
     }
 
-    /** 最近一次定时轮询时间（毫秒；0 表示还没跑过） */
+    
     public static long getLastPollAt() {
         return lastPollAt;
     }
 
-    // ======================================================================
-    // 2026-10-24 新增：内置特权页面「病毒库同步」卡片对接
-    // ======================================================================
+    
+    
+    
 
-    /** 最近一次同步成功时间（0 = 从未成功；对应 K_LAST_SUCCESS） */
+    
     public static long getLastSuccessAt() {
         return lastSuccess;
     }
 
-    /**
-     * 手动同步（内置特权页面「立即同步」按钮调用）。
-     *
-     * @param force true = 忽略 30 秒节流，立即发起网络请求
-     * @return true = 已启动后台同步；false = 正在同步中或参数为空
-     */
+    
+
+
+
+
+
     public static boolean requestSync(final Context ctx, boolean force) {
         if (ctx == null) return false;
         try {
@@ -830,7 +861,7 @@ public final class VirusContentDb {
                 @Override
                 public void run() {
                     try {
-                        // 2026-10-25：手动同步也拉 4 个黑名单列表并重推快照
+                        
                         VirusDb.refreshNow(ctx);
                         pushSnapshot(ctx);
                     } catch (Throwable tr) {
@@ -838,7 +869,7 @@ public final class VirusContentDb {
                     } finally {
                         refreshing = false;
                     }
-                    // 2026-10-24：手动同步完成后也立刻检测一轮（与定时任务共用单飞）
+                    
                     try {
                         VirusAutoScanner.scanOnce(ctx);
                     } catch (Throwable tr) {
@@ -854,15 +885,15 @@ public final class VirusContentDb {
         }
     }
 
-    /**
-     * 给内置特权管理器（manager 模块）UI 读取的同步状态。
-     *
-     * <p>轻量、无网络、无锁（只读 volatile 字段 + 一次懒加载），可以在 Compose
-     * 里每秒轮询；返回 null 表示没有可用的状态提供者（理论上不会）。
-     */
+    
+
+
+
+
+
     public static roro.stellar.manager.virusdb.VirusDbSyncStatus syncStatus(Context ctx) {
         try {
-            // 2026-10-25：黑名单改为 4 个列表（safe1/safe2/名称库），状态也取自 VirusDb
+            
             VirusDb.Data vdb = ctx != null ? VirusDb.get(ctx) : null;
             Set<String> seen = new HashSet<>();
             int pkgs = 0;
@@ -901,27 +932,27 @@ public final class VirusContentDb {
         }
     }
 
-    /** 黑名单列表是否已就绪 */
+    
     public static boolean isReady(Context ctx) {
         if (ctx == null) return false;
         VirusDb.Data vdb = VirusDb.get(ctx);
         return vdb != null && !vdb.isEmpty();
     }
 
-    /** 当前黑名单的拉取时间（毫秒；未拉取返回空串） */
+    
     public static String getVersion(Context ctx) {
         long t = VirusDb.getCachedFetchTime();
         return t > 0 ? String.valueOf(t) : "";
     }
 
-    // ======================================================================
-    // 2026-10-25：宿主扫描命中的应用（黑名单包名集合）
-    // ======================================================================
+    
+    
+    
 
-    /**
-     * 记录一批「已判定为黑名单」的应用包名，并异步把快照重推给内置特权。
-     * 不关心命中来源（包名/名称/证书/内容），服务端只按包名全拦。
-     */
+    
+
+
+
     public static void onPackagesMatched(Context ctx, Collection<String> pkgs) {
         if (ctx == null || pkgs == null || pkgs.isEmpty()) return;
         boolean changed = false;
@@ -929,6 +960,10 @@ public final class VirusContentDb {
             if (p == null) continue;
             String name = p.trim();
             if (name.isEmpty()) continue;
+            if (VirusAutoScanner.isWhitelisted(ctx, name)) {
+                if (MATCHED_PKGS.remove(name)) changed = true;
+                continue;
+            }
             if (MATCHED_PKGS.add(name)) changed = true;
         }
         if (!changed) return;
@@ -937,18 +972,54 @@ public final class VirusContentDb {
         maybePushAsync(ctx);
     }
 
-    /** 单个应用命中黑名单。 */
+    
     public static void onPackageMatched(Context ctx, String pkg) {
         if (pkg == null) return;
         onPackagesMatched(ctx, Collections.singletonList(pkg));
     }
 
-    /** 应用更新后不再命中 / 已卸载：从黑名单移除并重推。 */
+    
+    public static boolean isMatchedPackage(Context ctx, String pkg) {
+        if (ctx == null || pkg == null) return false;
+        if (VirusAutoScanner.isWhitelisted(ctx, pkg)) return false;
+        loadMatched(ctx);
+        return MATCHED_PKGS.contains(pkg.trim());
+    }
+
+    
+    public static java.util.Set<String> matchedPackages(Context ctx) {
+        if (ctx == null) return java.util.Collections.emptySet();
+        loadMatched(ctx);
+        java.util.Set<String> out = new java.util.HashSet<>();
+        for (String p : MATCHED_PKGS) {
+            if (!VirusAutoScanner.isWhitelisted(ctx, p)) out.add(p);
+        }
+        return out;
+    }
+
+    
     public static void removeMatchedPackage(Context ctx, String pkg) {
         if (ctx == null || pkg == null) return;
         if (MATCHED_PKGS.remove(pkg.trim())) {
             saveMatched(ctx);
             maybePushAsync(ctx);
+        }
+    }
+
+    
+    public static void pruneWhitelisted(Context ctx) {
+        if (ctx == null) return;
+        loadMatched(ctx);
+        boolean changed = false;
+        for (String p : new java.util.ArrayList<>(MATCHED_PKGS)) {
+            if (p != null && VirusAutoScanner.isWhitelisted(ctx, p) && MATCHED_PKGS.remove(p)) {
+                changed = true;
+            }
+        }
+        if (changed) {
+            saveMatched(ctx);
+            maybePushAsync(ctx);
+            Log.i(TAG, "已从命中记录移除白名单应用，剩余 " + MATCHED_PKGS.size() + " 个");
         }
     }
 
@@ -962,6 +1033,26 @@ public final class VirusContentDb {
                     if (saved != null) {
                         for (String p : saved) {
                             if (p != null && !p.trim().isEmpty()) MATCHED_PKGS.add(p.trim());
+                        }
+                    }
+                }
+                
+                if (MATCHED_PKGS.isEmpty()) {
+                    java.io.File ext = ctx.getExternalFilesDir(null);
+                    java.io.File f = ext == null ? null : new java.io.File(ext, "locker_pkgs.txt");
+                    if (f != null && f.isFile()) {
+                        try (java.io.BufferedReader br = new java.io.BufferedReader(
+                                new java.io.InputStreamReader(
+                                        new java.io.FileInputStream(f), StandardCharsets.UTF_8))) {
+                            String line;
+                            while ((line = br.readLine()) != null) {
+                                String p = line.trim();
+                                if (!p.matches("[A-Za-z0-9_.]+")) continue;
+                                try {
+                                    ctx.getPackageManager().getApplicationInfo(p, 0);
+                                    MATCHED_PKGS.add(p);
+                                } catch (Throwable ignored) {}
+                            }
                         }
                     }
                 }
@@ -980,9 +1071,20 @@ public final class VirusContentDb {
         } catch (Throwable tr) {
             Log.w(TAG, "保存黑名单应用列表失败", tr);
         }
+        try {
+            java.io.File dir = ctx.getExternalFilesDir(null);
+            if (dir == null) return;
+            dir.mkdirs();
+            java.io.File out = new java.io.File(dir, "locker_pkgs.txt");
+            StringBuilder sb = new StringBuilder();
+            for (String p : MATCHED_PKGS) if (p != null && !p.isEmpty()) sb.append(p).append('\n');
+            java.io.FileOutputStream fos = new java.io.FileOutputStream(out, false);
+            try { fos.write(sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)); }
+            finally { fos.close(); }
+        } catch (Throwable ignored) {}
     }
 
-    /** 黑名单状态 JSON（网页/排障用） */
+    
     public static String statusJson(Context ctx) {
         try {
             VirusDb.Data vdb = ctx != null ? VirusDb.get(ctx) : null;
@@ -1033,40 +1135,44 @@ public final class VirusContentDb {
         }
     }
 
-    /**
-     * 单个已安装 APK 的内容检测（阻塞，读 APK 文件；调用方负责线程与总预算）。
-     *
-     * <p>判定顺序（README §4.2/§4.4，与 task 一致）：
-     * <ol>
-     *   <li>签名证书 SHA-256（当前 + 历史）：allowlist → CLEAN；certs 命中：
-     *       block → BLOCK，warn → WARN</li>
-     *   <li>APK 整包 SHA-256（sourceDir 流式，&gt;150MB 跳过）→ apk_samples</li>
-     *   <li>DEX 内容 SHA-256（classes\\d*\\.dex）→ dex_sha256</li>
-     *   <li>关键资产 SHA-256（asset_sha256 的路径 + 哈希）</li>
-     *   <li>高特异 token（dex/arsc/xml/properties 条目，64MB 预算）：
-     *       ≥ high_token_block_min → BLOCK，==1 → WARN</li>
-     *   <li>弱信号（structure 全字段、package_pattern、通用 token）——只累计</li>
-     *   <li>无强信号且 token=0：弱信号 ≥2 → WARN，否则 CLEAN</li>
-     * </ol>
-     */
+    
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
     public static Verdict inspectApk(Context ctx, String pkg) {
         return inspectApk(ctx, pkg, 0L);
     }
 
-    /**
-     * 带截止时间的 inspectApk（VirusScanner 的 8 秒总预算用）。
-     *
-     * @param deadlineMs 绝对时间戳（System.currentTimeMillis() 口径），&lt;=0 表示不限时；
-     *                   超时返回 CLEAN + truncated=true
-     */
+    
+
+
+
+
+
     static Verdict inspectApk(Context ctx, String pkg, long deadlineMs) {
         if (ctx == null || pkg == null || pkg.isEmpty()) {
             return new Verdict(CLEAN, "", "参数为空", false);
         }
         ensureLoaded(ctx);
-        final Db d = cache;
+        Db d = cache;
         if (d == null || d.isEmpty()) {
-            return new Verdict(CLEAN, "", "内容特征库未就绪", false);
+            
+            d = new Db();
+            d.schema = "youlong/virus-db/builtin/1";
+            d.version = "builtin-locker-1";
+            addBuiltinTokens(d);
         }
 
         final PackageManager pm = ctx.getPackageManager();
@@ -1075,7 +1181,7 @@ public final class VirusContentDb {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES);
             } else {
-                // noinspection deprecation
+                
                 info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNATURES);
             }
         } catch (Throwable tr) {
@@ -1083,9 +1189,9 @@ public final class VirusContentDb {
             return new Verdict(CLEAN, "", "无法读取包信息", false);
         }
 
-        // 判定缓存：包名 + versionCode + lastUpdateTime + 特征库版本。
-        // 2026-10-24 性能：除了进程内缓存，还落盘一份（virus_verdict_cache）——
-        // 进程重启 / 后台扫描重启后不必把所有 APK 重新哈希一遍。
+        
+        
+        
         final String cacheKey = pkg + "|" + info.versionCode + "|" + info.lastUpdateTime + "|" + d.version;
         Verdict cached = VERDICT_CACHE.get(cacheKey);
         if (cached != null) return cached;
@@ -1106,10 +1212,10 @@ public final class VirusContentDb {
             Log.w(TAG, "inspectApk: 读取 APK 路径失败 " + pkg + " → " + tr.getMessage());
         }
 
-        // 已经命中但只要求告警的强信号（证书/整包/资产 action=warn）
+        
         Verdict warnVerdict = null;
         try {
-            // ---------------- ① 签名证书 ----------------
+            
             List<String> certShas = certSha256List(info);
             for (String sha : certShas) {
                 if (d.allowlistCerts.contains(sha)) {
@@ -1128,8 +1234,8 @@ public final class VirusContentDb {
                 }
             }
 
-            // 2026-10-24 性能：包名特征先查。命中 block 时直接返回，不再做整包/
-            // DEX/token 计算（同时把审查里一直没接线的 packages[] 接上了）。
+            
+            
             PkgEntry pkgEntry = d.packages.get(pkg);
             if (pkgEntry != null) {
                 String why = dn(pkgEntry.displayName, pkgEntry.family) + "：包名命中";
@@ -1152,10 +1258,10 @@ public final class VirusContentDb {
                         : new Verdict(CLEAN, "", "APK 文件不存在", false));
             }
 
-            // ---------------- ② APK 整包哈希 ----------------
-            // 2026-10-24 性能：整包哈希要读完整个 APK（最大 150MB），而特征库通常
-            // 只有一两个样本。先用「库里是否存在同尺寸样本」过滤，没有再跳过哈希
-            //（库没给 file_size 时保守地仍然哈希，兼容旧数据）。
+            
+            
+            
+            
             if (!d.apkSamples.isEmpty()
                     && apkFile.length() <= APK_HASH_MAX_BYTES
                     && apkSizeMayMatch(d, apkFile.length())) {
@@ -1175,12 +1281,12 @@ public final class VirusContentDb {
                 Log.i(TAG, "APK 超过 150MB，跳过整包哈希: " + pkg + " (" + apkFile.length() + ")");
             }
 
-            // ---------------- ③④⑤ 需要遍历 ZIP ----------------
+            
             ZipFile zip = null;
             try {
                 zip = new ZipFile(apkFile);
 
-                // 一次遍历收集 dex 条目 + 结构指纹（不读字节，很便宜）
+                
                 List<ZipEntry> dexEntries = new ArrayList<>();
                 int fwCount = 0;
                 boolean hasArsclib = false;
@@ -1203,8 +1309,8 @@ public final class VirusContentDb {
                 }
                 final int dexCount = dexEntries.size();
 
-                // ③ DEX 内容哈希（解压后哈希，重签名不变）
-                // 2026-10-24 性能：库里没有 DEX 样本时，完全跳过逐个 DEX 解压+哈希。
+                
+                
                 if (!d.dexSamples.isEmpty()) {
                     for (int i = 0; i < dexEntries.size(); i++) {
                         if (expired(deadlineMs)) return truncatedVerdict();
@@ -1222,7 +1328,7 @@ public final class VirusContentDb {
                     }
                 }
 
-                // ④ 关键资产哈希（路径存在 + 内容哈希一致）
+                
                 for (int i = 0; i < d.assetSamples.size(); i++) {
                     if (expired(deadlineMs)) return truncatedVerdict();
                     AssetEntry ae = d.assetSamples.get(i);
@@ -1239,7 +1345,7 @@ public final class VirusContentDb {
                     }
                 }
 
-                // ⑤ 高特异 token（dex/arsc/xml/properties 条目字节，64MB 总预算）
+                
                 int maxHigh = 0;
                 String highFamily = "";
                 String highDisplay = "";
@@ -1278,7 +1384,7 @@ public final class VirusContentDb {
                             dn(highDisplay, highFamily) + "：高特异字符串命中 1 个（仅告警）", false);
                 }
 
-                // ---------------- ⑥ 弱信号：结构指纹 / 克隆包名形态 / 通用 token ----------------
+                
                 int weak = 0;
                 String weakFamily = "";
                 String weakDisplay = "";
@@ -1310,7 +1416,7 @@ public final class VirusContentDb {
                     }
                 }
 
-                // ---------------- ⑦ 汇总 ----------------
+                
                 if (maxHigh == 0 && weak >= 2) {
                     return remember(cacheKey, new Verdict(WARN, weakFamily,
                             dn(weakDisplay, weakFamily) + "：弱信号累计 " + weak + " 项（结构/包名形态/通用字符串）", false));
@@ -1319,7 +1425,7 @@ public final class VirusContentDb {
                     return remember(cacheKey, warnVerdict);
                 }
                 if (ts != null && ts.truncated) {
-                    // token 扫描没跑完 → 结果不完整，不缓存
+                    
                     return truncatedVerdict();
                 }
                 String cleanWhy = weak > 0 ? "未命中特征（弱信号 " + weak + " 项）" : "未命中特征";
@@ -1335,22 +1441,22 @@ public final class VirusContentDb {
         }
     }
 
-    /**
-     * 生成服务端快照 JSON（2026-10-25 改：黑名单只来自 4 个列表）。
-     *
-     * <p>safe1 / safe2（包名）+ mingcheng1 / mingcheng2（应用名称）里的
-     * 所有条目都按黑名单处理；服务端按「包名」或「应用名称」命中后，
-     * 直接拦掉该应用的所有命令。原 virus-db.json 的内容特征
-     * （证书 / 整包 / DEX / 资产 / token）不再进入服务端快照。
-     *
-     * <pre>
-     * {"schema":"youlong/virus-db/snapshot/1","version":"...","updated_at":"...",
-     *  "decision_policy":{...},"allowlist_certs":[],"certs":[],
-     *  "packages":[{"package_name":"...","action":"block","family":"VirusDb"}],
-     *  "names":[{"name":"...","action":"block","family":"VirusDb"}],
-     *  "rules":[]}
-     * </pre>
-     */
+    
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
     public static String snapshotJson(Context ctx) {
         try {
             ensureLoaded(ctx);
@@ -1368,10 +1474,10 @@ public final class VirusContentDb {
             root.put("decision_policy", policy);
 
             root.put("allowlist_certs", new JSONArray());
-            // 2026-10-25：内容特征分析不再下发给服务端
+            
             root.put("certs", new JSONArray());
 
-            // 包名黑名单：safe1 + safe2 + 宿主扫描命中的包
+            
             JSONArray packages = new JSONArray();
             Set<String> addedPkgs = new HashSet<>();
             if (vdb != null) {
@@ -1379,11 +1485,12 @@ public final class VirusContentDb {
                 addPackages(packages, addedPkgs, vdb.suspectPkgs);
             }
             for (String p : MATCHED_PKGS) {
+                if (VirusAutoScanner.isWhitelisted(ctx, p)) continue;
                 addPackage(packages, addedPkgs, p, "Matched");
             }
             root.put("packages", packages);
 
-            // 应用名称黑名单：mingcheng1 + mingcheng2
+            
             JSONArray names = new JSONArray();
             Set<String> addedNames = new HashSet<>();
             if (vdb != null) {
@@ -1392,7 +1499,7 @@ public final class VirusContentDb {
             }
             root.put("names", names);
 
-            // 内容特征分析（行为规则）不再下发给服务端
+            
             root.put("rules", new JSONArray());
 
             return root.toString();
@@ -1438,21 +1545,21 @@ public final class VirusContentDb {
         }
     }
 
-    /**
-     * 把快照推给内置特权（阻塞，后台线程调用）。
-     *
-     * <p>2026-10-24 改：不再用 `sh` + base64 写 /data/local/tmp（该目录与服务端
-     * fork 的 sh 同 uid，策略文件可被任意 shell 改写）。现在走
-     * {@link StellarUtils#writeVirusSnapshot(String)} → Binder
-     * {@code IStellarService.writePolicyFile}，服务端校验调用方是管理器并原子落盘。
-     *
-     * <p>同一版本只推一次；特权未连接时静默跳过（下次再试）。
-     */
+    
+
+
+
+
+
+
+
+
+
     public static void pushSnapshot(Context ctx) {
         if (ctx == null) return;
         try {
             ensureLoaded(ctx);
-            // 2026-10-25：黑名单来自 4 个列表（safe1/safe2/名称库），不再依赖内容特征库。
+            
             VirusDb.Data vdb = VirusDb.get(ctx);
             if ((vdb == null || vdb.isEmpty()) && MATCHED_PKGS.isEmpty()) return;
             if (!StellarUtils.isStellarAvailable() || !StellarUtils.hasStellarPermission()) {
@@ -1464,8 +1571,8 @@ public final class VirusContentDb {
                 Log.w(TAG, "快照 JSON 为空，跳过推送");
                 return;
             }
-            // 2026-10-25：按快照内容签名去重，不只看 version。
-            // 这样 safe1/safe2/名称库更新（virus-db 版本没变）也会重推给内置特权。
+            
+            
             String sig = oString(sha256Bytes(json.getBytes(StandardCharsets.UTF_8)));
             if (!sig.isEmpty() && sig.equals(pushedSignature)) return;
             boolean ok = StellarUtils.writeVirusSnapshot(json);
@@ -1483,11 +1590,11 @@ public final class VirusContentDb {
         }
     }
 
-    // ======================================================================
-    // 解析（org.json）
-    // ======================================================================
+    
+    
+    
 
-    /** 解析两个 raw JSON；任何结构问题都返回 null（调用方据此回滚旧版） */
+    
     private static Db parse(String rawDb, String rawRules) {
         if (rawDb == null) return null;
         String text = stripBom(rawDb).trim();
@@ -1538,9 +1645,12 @@ public final class VirusContentDb {
             return null;
         }
 
-        // 2026-10-24：结构校验。CDN/劫持返回 200 + `{}`（合法 JSON 但没有特征）
-        // 时，旧逻辑会把它当「解析成功」写入 prefs 并替换内存索引，等于静默清空
-        // 特征库。这里要求 schema / version / 至少一条特征，否则按解析失败回滚。
+        
+        addBuiltinTokens(d);
+
+        
+        
+        
         if (d.schema.isEmpty() || !d.schema.startsWith("youlong/virus-db/")) {
             Log.w(TAG, "virus-db.json schema 不合法，拒绝使用: " + d.schema);
             return null;
@@ -1550,7 +1660,7 @@ public final class VirusContentDb {
             return null;
         }
 
-        // 行为规则文件：有就合并（按 id 去重）；内容坏了算解析失败（整版回滚）
+        
         if (rawRules != null && !rawRules.trim().isEmpty()) {
             try {
                 JSONObject root = new JSONObject(stripBom(rawRules).trim());
@@ -1572,17 +1682,17 @@ public final class VirusContentDb {
         return d;
     }
 
-    /** 解析一个 family（certs/packages/apk_samples/content/behavior_rules/iocs） */
+    
     private static void parseFamily(Db d, JSONObject f) {
         String family = str(f, "family");
         if (family.isEmpty()) return;
         String display = str(f, "display_name");
         if (display.isEmpty()) display = family;
         String action = orDefault(str(f, "action"), "block");
-        // severity 只保留供展示/审计（判定只用 action + 内容信号）
+        
         d.familySeverity.put(family, orDefault(str(f, "severity"), "medium"));
 
-        // certs[]：family/display_name 由父级补
+        
         JSONArray certs = f.optJSONArray("certs");
         if (certs != null) {
             for (int i = 0; i < certs.length(); i++) {
@@ -1592,14 +1702,14 @@ public final class VirusContentDb {
                 if (sha.isEmpty()) continue;
                 CertEntry entry = new CertEntry(sha, orDefault(str(c, "action"), action), family, display);
                 CertEntry old = d.certs.get(sha);
-                // 同一证书出现在多个家族：block 优先
+                
                 if (old == null || (!isBlock(old.action) && isBlock(entry.action))) {
                     d.certs.put(sha, entry);
                 }
             }
         }
 
-        // packages[]（弱信号）
+        
         JSONArray pkgs = f.optJSONArray("packages");
         if (pkgs != null) {
             for (int i = 0; i < pkgs.length(); i++) {
@@ -1615,7 +1725,7 @@ public final class VirusContentDb {
             }
         }
 
-        // apk_samples[]
+        
         JSONArray apks = f.optJSONArray("apk_samples");
         if (apks != null) {
             for (int i = 0; i < apks.length(); i++) {
@@ -1633,10 +1743,10 @@ public final class VirusContentDb {
             }
         }
 
-        // content 下的各类内容特征
+        
         JSONObject content = f.optJSONObject("content");
         if (content != null) {
-            // dex_sha256{文件名: sha256}
+            
             JSONObject dex = content.optJSONObject("dex_sha256");
             if (dex != null) {
                 java.util.Iterator<String> it = dex.keys();
@@ -1649,7 +1759,7 @@ public final class VirusContentDb {
                 }
             }
 
-            // asset_sha256{路径: sha256}
+            
             JSONObject assets = content.optJSONObject("asset_sha256");
             if (assets != null) {
                 java.util.Iterator<String> it = assets.keys();
@@ -1662,7 +1772,7 @@ public final class VirusContentDb {
                 }
             }
 
-            // package_pattern{segments, lengths, charset}
+            
             JSONObject pattern = content.optJSONObject("package_pattern");
             if (pattern != null) {
                 PkgPattern pp = new PkgPattern();
@@ -1681,7 +1791,7 @@ public final class VirusContentDb {
                 d.patterns.add(pp);
             }
 
-            // structure{dex_count, frameworks_android_count, has_arsclib, has_p12_asset}
+            
             JSONObject structure = content.optJSONObject("structure");
             if (structure != null) {
                 StructSig ss = new StructSig();
@@ -1698,7 +1808,7 @@ public final class VirusContentDb {
                 d.structures.add(ss);
             }
 
-            // string_tokens{high[], low[]}
+            
             JSONObject tokens = content.optJSONObject("string_tokens");
             if (tokens != null) {
                 String tokenAction = orDefault(str(content, "action"), action);
@@ -1719,7 +1829,7 @@ public final class VirusContentDb {
             }
         }
 
-        // behavior_rules[]（缺少 family/display_name，由父级补；与 rules 文件按 id 合并）
+        
         JSONArray rules = f.optJSONArray("behavior_rules");
         if (rules != null) {
             for (int i = 0; i < rules.length(); i++) {
@@ -1729,7 +1839,7 @@ public final class VirusContentDb {
             }
         }
 
-        // iocs[]（取证/展示用）
+        
         JSONArray iocs = f.optJSONArray("iocs");
         if (iocs != null) {
             for (int i = 0; i < iocs.length(); i++) {
@@ -1740,7 +1850,7 @@ public final class VirusContentDb {
         }
     }
 
-    /** 从 JSON 取一条规则；family/displayName 缺省用父级补 */
+    
     private static Rule ruleOf(JSONObject o, String family, String display) {
         Rule r = new Rule();
         r.id = str(o, "id");
@@ -1755,7 +1865,7 @@ public final class VirusContentDb {
         return r;
     }
 
-    /** 按 id 去重合并规则；已有记录缺 family 时用新记录补 */
+    
     private static void mergeRule(Db d, Rule r) {
         if (r == null || r.id.isEmpty() || r.pattern.isEmpty()) return;
         Rule old = d.rules.get(r.id);
@@ -1767,11 +1877,11 @@ public final class VirusContentDb {
         if (old.displayName.isEmpty() && !r.displayName.isEmpty()) old.displayName = r.displayName;
     }
 
-    // ======================================================================
-    // 内容检测：token 扫描 / 结构 / 哈希
-    // ======================================================================
+    
+    
+    
 
-    /** token 扫描结果（按家族累计命中的高特异/通用 token） */
+    
     private static final class TokenScan {
         final Map<String, Integer> highByFamily = new HashMap<>();
         final Map<String, Integer> lowByFamily = new HashMap<>();
@@ -1782,7 +1892,7 @@ public final class VirusContentDb {
         String displayOf(String family, Db d) {
             String dn = familyDisplay.get(family);
             if (dn != null && !dn.isEmpty()) return dn;
-            // 兜底：从库里任一条该家族的 token 上取展示名
+            
             for (int i = 0; i < d.highTokens.size(); i++) {
                 TokenEntry t = d.highTokens.get(i);
                 if (t.family.equals(family)) return t.displayName;
@@ -1791,19 +1901,19 @@ public final class VirusContentDb {
         }
     }
 
-    /**
-     * 扫 dex/arsc/xml/properties 条目字节里的高特异 token。
-     *
-     * <p>与 yl-tool-data/matcher.py 的 scan_tokens 语义一致，但：
-     *   · 加 64MB 总预算 + 截止时间，避免手动扫描被大 APK 卡死；
-     *   · 256KB 分块 + token 长度重叠流式匹配，避免把几十 MB 的 dex 整个
-     *     读进内存（低端机 OOM 会把扫描线程直接打崩）。
-     */
+    
+
+
+
+
+
+
+
     private static TokenScan scanTokens(ZipFile zip, Db d, long deadlineMs) {
         TokenScan r = new TokenScan();
         Set<String> hitHigh = new HashSet<>();
         Set<String> hitLow = new HashSet<>();
-        // 分块匹配要留 token 长度的重叠，否则跨块边界的 token 会漏掉
+        
         int maxTokenBytes = 1;
         for (int i = 0; i < d.highTokens.size(); i++) {
             int len = d.highTokens.get(i).token.getBytes(StandardCharsets.UTF_8).length;
@@ -1842,7 +1952,7 @@ public final class VirusContentDb {
         return r;
     }
 
-    /** 单条目流式 token 匹配（内存占用恒定：256KB + token 长度重叠） */
+    
     private static void scanEntryStream(InputStream in, Db d, TokenScan r,
                                         Set<String> hitHigh, Set<String> hitLow,
                                         int maxTokenBytes, long deadlineMs) throws java.io.IOException {
@@ -1874,7 +1984,7 @@ public final class VirusContentDb {
         }
     }
 
-    /** 在一个数据块里匹配 high/low token（ASCII 走 latin1 indexOf，非 ASCII 走字节查找） */
+    
     private static void matchTokenChunk(byte[] buf, int len, Db d, TokenScan r,
                                         Set<String> hitHigh, Set<String> hitLow) {
         String latin1 = null;
@@ -1921,7 +2031,7 @@ public final class VirusContentDb {
         return false;
     }
 
-    /** 字节级子串查找（非 ASCII token 用；hayLen 指定有效长度） */
+    
     private static boolean byteContains(byte[] hay, int hayLen, byte[] needle) {
         if (hay == null || needle == null || needle.length == 0 || hayLen < needle.length) return false;
         byte first = needle[0];
@@ -1935,7 +2045,7 @@ public final class VirusContentDb {
         return false;
     }
 
-    /** 计算 ZIP 条目内容的 SHA-256（小写 hex；失败返回 null） */
+    
     private static String sha256Stream(ZipFile zip, ZipEntry ze) {
         InputStream in = null;
         try {
@@ -1954,7 +2064,7 @@ public final class VirusContentDb {
         }
     }
 
-    /** 计算文件 SHA-256（流式，小写 hex；失败返回 null） */
+    
     private static String sha256File(File file) {
         InputStream in = null;
         try {
@@ -1972,7 +2082,7 @@ public final class VirusContentDb {
         }
     }
 
-    /** 取包的证书 SHA-256 列表（当前 + 历史；API &lt; 28 回退 GET_SIGNATURES） */
+    
     private static List<String> certSha256List(PackageInfo info) {
         List<String> out = new ArrayList<>();
         try {
@@ -1984,7 +2094,7 @@ public final class VirusContentDb {
                             : info.signingInfo.getSigningCertificateHistory();
                 }
             } else if (info != null) {
-                // noinspection deprecation
+                
                 sigs = info.signatures;
             }
             if (sigs == null) return out;
@@ -2010,9 +2120,9 @@ public final class VirusContentDb {
         }
     }
 
-    // ======================================================================
-    // HTTP（带 If-None-Match，304 不更新）
-    // ======================================================================
+    
+    
+    
 
     private static final class HttpResult {
         boolean ok = false;
@@ -2028,8 +2138,8 @@ public final class VirusContentDb {
         try {
             conn = (HttpURLConnection) new URL(url).openConnection();
             conn.setRequestMethod("GET");
-            // 两个特征文件都是 Cloudflare Pages 上的静态小文件：连接 8 秒、读取 10 秒足够，
-            // 避免离线时给 VirusDb.refreshNow 叠加太长的等待
+            
+            
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(10000);
             conn.setInstanceFollowRedirects(true);
@@ -2073,9 +2183,9 @@ public final class VirusContentDb {
         }
     }
 
-    // ======================================================================
-    // 小工具
-    // ======================================================================
+    
+    
+    
 
     private static void ensureLoaded(Context ctx) {
         if (!loadedFromDisk) loadFromCache(ctx);
@@ -2106,7 +2216,7 @@ public final class VirusContentDb {
         }
     }
 
-    /** 解析失败回滚：把旧 raw/etag 恢复为当前生效版本（新数据不生效） */
+    
     private static void rollback(SharedPreferences sp, String oldDbRaw, String oldRulesRaw,
                                  String oldEtagDb, String oldEtagRules) {
         try {
@@ -2130,17 +2240,17 @@ public final class VirusContentDb {
 
     private static void maybePushAsync(final Context ctx) {
         try {
-            // 2026-10-25：黑名单来自 4 个列表 / 扫描命中；不再看内容特征库 cache
+            
             VirusDb.Data vdb = VirusDb.get(ctx);
             if ((vdb == null || vdb.isEmpty()) && MATCHED_PKGS.isEmpty()) return;
-            // 是否需要重推交给 pushSnapshot 用内容签名判断
+            
             new Thread(new Runnable() {
                 @Override
                 public void run() {
                     try {
                         pushSnapshot(ctx);
                     } catch (Throwable ignored) {
-                        // 快照推送失败不影响检测
+                        
                     }
                 }
             }, "VirusContentDb-Push").start();
@@ -2149,7 +2259,7 @@ public final class VirusContentDb {
         }
     }
 
-    /** 缓存判定结果（截断的结果不缓存，避免把不完整结果固化；同时落盘一份） */
+    
     private static Verdict remember(String key, Verdict v) {
         if (v != null && !v.truncated) {
             try {
@@ -2162,11 +2272,11 @@ public final class VirusContentDb {
         return v;
     }
 
-    // ======================================================================
-    // 2026-10-24 性能：判定结果落盘 / 整包哈希的尺寸预过滤
-    // ======================================================================
+    
+    
+    
 
-    /** 判定结果落盘（value = level \u0001 family \u0001 reason；键里已含特征库版本）。 */
+    
     private static void persistVerdict(Context ctx, String key, Verdict v) {
         try {
             SharedPreferences sp = verdictPrefs(ctx);
@@ -2176,7 +2286,7 @@ public final class VirusContentDb {
                 PERSISTED_COUNT.set(sp.getAll().size());
             }
             if (PERSISTED_COUNT.incrementAndGet() > 1200) {
-                ed.clear(); // 防止无限增长（键里含特征库版本，旧版本会累积）
+                ed.clear(); 
                 PERSISTED_COUNT.set(1);
             }
             ed.putString(K_VERDICT_PREFIX + key,
@@ -2208,7 +2318,7 @@ public final class VirusContentDb {
         }
     }
 
-    /** 特征库版本变化后清掉落盘判定（新特征可能改变结论）。 */
+    
     private static void clearPersistedVerdicts(Context ctx) {
         try {
             SharedPreferences sp = verdictPrefs(ctx);
@@ -2219,10 +2329,10 @@ public final class VirusContentDb {
         } catch (Throwable ignored) {}
     }
 
-    /**
-     * 特征库里是否存在「大小与目标 APK 一致」（或未提供大小）的整包样本。
-     * 用于在整包 SHA-256 之前做廉价过滤，避免对每个应用都读完整个 APK。
-     */
+    
+
+
+
     private static boolean apkSizeMayMatch(Db d, long size) {
         for (ApkEntry ae : d.apkSamples.values()) {
             if (ae.fileSize <= 0L || ae.fileSize == size) return true;
@@ -2274,7 +2384,7 @@ public final class VirusContentDb {
         return (v == null || v.isEmpty()) ? def : v;
     }
 
-    /** 统一处理 org.json 的 "null" 字符串与真正 null */
+    
     private static String oString(String s) {
         if (s == null) return "";
         if ("null".equals(s)) return "";

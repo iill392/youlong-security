@@ -1,3 +1,4 @@
+// 守护逻辑
 package com.youlong.hd;
 
 import android.app.Notification;
@@ -150,7 +151,7 @@ public class DownloadService extends Service {
 
     private void showProgressNotification(String fileName, int progress) {
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setSmallIcon(com.youlong.hd.R.mipmap.ic_launcher)
                 .setContentTitle("正在下载")
                 .setContentText(fileName + " - " + progress + "%")
                 .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -174,7 +175,7 @@ public class DownloadService extends Service {
         );
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setSmallIcon(com.youlong.hd.R.mipmap.ic_launcher)
                 .setContentTitle("下载完成")
                 .setContentText(fileName + " 下载完成，点击打开")
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
@@ -187,7 +188,7 @@ public class DownloadService extends Service {
 
     private void showErrorNotification(String fileName, String error) {
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setSmallIcon(com.youlong.hd.R.mipmap.ic_launcher)
                 .setContentTitle("下载失败")
                 .setContentText(fileName + " - " + (error != null ? error : "未知错误"))
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)

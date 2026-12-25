@@ -223,9 +223,61 @@ open class StellarProvider : ContentProvider() {
     private fun isTrustedBinderSender(): Boolean {
         return try {
             val uid = android.os.Binder.getCallingUid()
-            uid == 0 || uid == 1000 || uid == 2000
+            // ① 必须是特权进程（root/system/shell）——普通应用一律拒绝
+            if (uid != 0 && uid != 1000 && uid != 2000) return false
+            // ② ROUND54（真机反馈）：必须是**本 APK 自己的服务端进程**。
+            //    只靠 uid 不够：别的应用（含官方 Stellar / 其他内置 Stellar 的 App）
+            //    只要把自己的嵌入式 Stellar 服务以 root 跑起来，它投来的 Binder
+            //    也能通过 ①，表现为"外部软件也能授权我们、还能拦截我们的指令"。
+            //    这里按调用进程的 cmdline / maps 校验它跑的是不是我们这套 APK。
+            isOwnServerProcess(android.os.Binder.getCallingPid())
         } catch (tr: Throwable) {
             false
+        }
+    }
+
+    /**
+     * ROUND54：调用进程是否就是本 APK 的内置特权服务端。
+     *
+     * <p>我们的服务端由 nativeLibDir/libstellar.so 启动，cmdline 或 maps 里必然带
+     * 本 APK 的包名路径（`/data/app/~~.../com.youlong.hd-...`）。外部 Stellar 服务端
+     * 的进程路径是它自己的包名 → 匹配不上 → 拒绝。读不到 /proc 时按不可信处理
+     * （fail-closed：宁可外部授权失败，也不能被外部接管）。
+     */
+    private fun isOwnServerProcess(pid: Int): Boolean {
+        if (pid <= 0) return false
+        return try {
+            // 主判据：服务端启动时把 pid 写进标记文件（App 可读）。
+            // 2026-11-29：Android 15/16 上 /data/local/tmp 可能读不到，
+            // 服务端同时写了一份到 App 自己的外部私有目录，优先读它。
+            val expectedExt = readProcFile(SERVER_PID_MARKER_EXT)?.trim()?.toIntOrNull()
+            if (expectedExt != null && expectedExt == pid) return true
+            val expectedDirect = readProcFile(SERVER_PID_MARKER_DIRECT)?.trim()?.toIntOrNull()
+            if (expectedDirect != null && expectedDirect == pid) return true
+            val expected = readProcFile(SERVER_PID_MARKER)?.trim()?.toIntOrNull()
+            if (expected != null && expected == pid) return true
+            // 兜底（旧服务端/标记文件没写成功时才走这里）：读 /proc 判断。
+            // cmdline 里带本应用包名，或进程名是我们的 youlong_server，
+            // 都算自家服务端（官方 Stellar / Mio 的进程名是 stellar_server）。
+            val cmdline = readProcFile("/proc/" + pid + "/cmdline")
+            if (cmdline != null && (cmdline.contains(MANAGER_APPLICATION_ID)
+                        || cmdline.contains("youlong_server"))) return true
+            val comm = readProcFile("/proc/" + pid + "/comm")
+            if (comm != null && comm.trim() == "youlong_server") return true
+            val maps = readProcFile("/proc/" + pid + "/maps")
+            maps != null && maps.contains("/" + MANAGER_APPLICATION_ID)
+        } catch (tr: Throwable) {
+            false
+        }
+    }
+
+    private fun readProcFile(path: String): String? {
+        return try {
+            val f = java.io.File(path)
+            if (!f.exists() || !f.canRead()) null
+            else f.readText(Charsets.UTF_8)
+        } catch (tr: Throwable) {
+            null
         }
     }
 
@@ -262,6 +314,16 @@ open class StellarProvider : ContentProvider() {
         private const val EXTRA_CLIENT_BINDER = "com.youlong.hd.intent.extra.CLIENT_BINDER"
 
         const val MANAGER_APPLICATION_ID: String = "com.youlong.hd"
+
+        /** ROUND54：服务端启动时写的 pid 标记（App 用来校验 Binder 来源）。 */
+        private const val SERVER_PID_MARKER = "/data/local/tmp/youlong/stellar_server.pid"
+        // 2026-11-30：root 模块把 /data/local/tmp/youlong 建成 root:root 0755 时，
+        // shell 服务端写不进去。服务端会直接在 /data/local/tmp 下再写一份。
+        private const val SERVER_PID_MARKER_DIRECT = "/data/local/tmp/youlong_stellar_server.pid"
+
+        /** 2026-11-29：Android 15/16 可读的备用标记（App 外部私有目录）。 */
+        private const val SERVER_PID_MARKER_EXT =
+            "/sdcard/Android/data/$MANAGER_APPLICATION_ID/files/stellar_server.pid"
 
         private var enableMultiProcess = false
 

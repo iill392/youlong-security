@@ -97,11 +97,19 @@ object ShellScriptAnalyzer {
         analyze(cmd.filterNotNull().joinToString(" "))
 
     fun analyze(text: String): ScriptFacts {
+        // 2026-12-02：管道中的 printf/echo 字面量先还原，再分析真正的 shell 内容。
+        val payload = ShellPayloadResolver.resolve(text)
         val facts = ScriptFacts()
+        if (payload.dynamic) {
+            facts.encodedOrDynamic = true
+            facts.addSignal(payload.reason, 20)
+            return facts
+        }
+        val input = payload.resolvedText
         // 2026-10-24：超过上限就标记 truncated，由 PolicyEngine 转成审批，
         // 不再「静默只看前 64KB 然后放行剩余部分」。
-        if (text.length > MAX_ANALYZE) facts.truncated = true
-        val script = text.take(MAX_ANALYZE)
+        if (input.length > MAX_ANALYZE) facts.truncated = true
+        val script = input.take(MAX_ANALYZE)
         if (script.isBlank()) return facts
 
         val statements = splitStatements(script)

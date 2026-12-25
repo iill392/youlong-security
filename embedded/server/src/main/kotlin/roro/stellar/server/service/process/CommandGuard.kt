@@ -42,11 +42,48 @@ object CommandGuard {
     /** 握手目录。shell 身份可读写；管理器侧用自己的 shell 权限写入答复。 */
     private val DIR: File = File("/data/local/tmp/stellar_guard")
 
+    init {
+        // 服务端进程第一次用到本对象时做一次历史文件清理（App 身份删不动这个目录）
+        runCatching { janitor() }
+    }
+
     /** 用户确认的最长等待时间：超时即视为拒绝（安全默认）。 */
-    private const val CONFIRM_TIMEOUT_MS = 30_000L
+    /**
+     * 用户确认的最长等待时间：超时即视为拒绝（安全默认）。
+     *
+     * 2026-11-08（喵喵喵~）：从 30 秒降到 20 秒，和 Shizuku hook 侧保持一致，
+     * 避免两条通道「有时快有时慢」。真正的兜底是下面的可见性校验和心跳检查。
+     */
+    private const val CONFIRM_TIMEOUT_MS = 20_000L
+
+    /** 拉起确认框后，等「界面真的出现」的最长时间（超时按无法弹窗拒绝）。 */
+    private const val UI_SHOWN_TIMEOUT_MS = 2_500L
+
+    /** App 心跳超过这个时长没更新，判定守卫已不在（灭屏冻结/被杀）。 */
+    private const val GUARD_STALE_MS = 15_000L
 
     /** 拦截告警弹窗的最长等待时间：只为确保用户看到说明，命令本身已拒绝。 */
     private const val BLOCK_ACK_TIMEOUT_MS = 8_000L
+
+    /**
+     * 2026-11-08（喵喵喵~）：握手目录 janitor。
+     *
+     * 只会清**超过 1 小时**的 `.resp` / `.shown`；当前请求的文件时间和现在差不到 1 小时，
+     * 不会被误删。以前 `cleanup` 只清当次请求，目录里堆了 378 个 0666 的历史文件，
+     * 既是噪音也会误导排查。
+     */
+    fun janitor() {
+        try {
+            val cutoff = System.currentTimeMillis() - 60L * 60L * 1000L
+            DIR.listFiles()?.forEach { f ->
+                val n = f.name
+                if (!(n.endsWith(".resp") || n.endsWith(".shown"))) return@forEach
+                if (f.lastModified() < cutoff) runCatching { f.delete() }
+            }
+        } catch (_: Throwable) {
+            // 清理失败不影响拦截功能
+        }
+    }
 
     /** 轮询间隔。 */
     private const val POLL_INTERVAL_MS = 150L
@@ -177,20 +214,45 @@ object CommandGuard {
             return false
         }
 
+        // 拉起成功 != 用户看得见：后台启动 Activity 时 am start 也返回 0，
+        // 但界面不会出现，客户端会白等满 20 秒。这里要求界面在 2.5 秒内给出就绪标记。
+        if (!waitUiShown(id)) {
+            LOGGER.w("确认框没有出现在屏幕上，按拒绝处理（DENY_NO_UI）")
+            audit("DENY_NO_UI", packageName, command, riskLevel)
+            cleanup(id)
+            return false
+        }
+
         val deadline = System.currentTimeMillis() + CONFIRM_TIMEOUT_MS
         val response = File(DIR, "$id.resp")
+        var lastBeatCheck = 0L
         while (System.currentTimeMillis() < deadline) {
             try {
+                // 守卫还活着吗？灭屏冻结/被杀时弹窗不可能被点，别让客户端白等。
+                val now = System.currentTimeMillis()
+                if (now - lastBeatCheck > 1000L) {
+                    lastBeatCheck = now
+                    if (!guardAlive()) {
+                        LOGGER.w("守卫心跳过期，按拒绝处理（DENY_NO_GUARD）")
+                        audit("DENY_NO_GUARD", packageName, command, riskLevel)
+                        cleanup(id)
+                        return false
+                    }
+                }
                 if (response.isFile && response.length() > 0) {
-                    val text = runCatching { response.readText() }.getOrDefault("")
-                    val reply = text.trim().uppercase()
+                    val text = verifiedReply(id, runCatching { response.readText() }.getOrDefault(""))
+                    if (text.isEmpty()) {      // token 对不上：当成没有回执，继续等
+                        Thread.sleep(POLL_INTERVAL_MS)
+                        continue
+                    }
+                    val reply = text.uppercase()
                     // 2026-10-23（用户需求）：用户选择「始终允许」。
                     // 先记住「调用方包名 + 这条指令」，本次直接放行。
                     // 是否命中、是否还允许，最终仍由 CommandInterceptor 的规则 1
                     // 把关：含 youlong 的命令在上一步就已经被 Block，进不到这里。
                     if (reply.startsWith(REPLY_ALWAYS)) {
-                        CommandAlwaysAllow.add(packageName, command)
-                        LOGGER.i("用户选择了「始终允许」: pkg=%s", packageName)
+                        // 2026-12-06（用户定稿）：不再保留“始终允许”，只按允许一次处理。
+                        LOGGER.i("旧客户端返回始终允许，降级为允许一次: pkg=%s", packageName)
                         cleanup(id)
                         return true
                     }
@@ -257,17 +319,41 @@ object CommandGuard {
             return PolicyReply(false, false)
         }
 
+        if (!waitUiShown(id)) {
+            LOGGER.w("脚本审批框没有出现在屏幕上，按拒绝处理（DENY_NO_UI）")
+            audit("DENY_NO_UI", packageName, command, riskLevel)
+            cleanup(id)
+            return PolicyReply(false, false)
+        }
+
         val deadline = System.currentTimeMillis() + CONFIRM_TIMEOUT_MS
         val response = File(DIR, "$id.resp")
+        var lastBeatCheck = 0L
         while (System.currentTimeMillis() < deadline) {
             try {
+                val now = System.currentTimeMillis()
+                if (now - lastBeatCheck > 1000L) {
+                    lastBeatCheck = now
+                    if (!guardAlive()) {
+                        LOGGER.w("守卫心跳过期，按拒绝处理（DENY_NO_GUARD）")
+                        audit("DENY_NO_GUARD", packageName, command, riskLevel)
+                        cleanup(id)
+                        return PolicyReply(false, false)
+                    }
+                }
                 if (response.isFile && response.length() > 0) {
-                    val reply = runCatching { response.readText() }
-                        .getOrDefault("")
-                        .trim()
-                        .uppercase()
-                    val always = reply.startsWith(REPLY_ALLOW_ALWAYS)
-                    val allowed = always || reply.startsWith(REPLY_ALLOW)
+                    val verified = verifiedReply(
+                        id,
+                        runCatching { response.readText() }.getOrDefault("")
+                    )
+                    if (verified.isEmpty()) {   // token 对不上：当成没有回执，继续等
+                        Thread.sleep(POLL_INTERVAL_MS)
+                        continue
+                    }
+                    val reply = verified.uppercase()
+                    val always = false
+                    val allowed = reply.startsWith(REPLY_ALLOW_ALWAYS) ||
+                            reply.startsWith(REPLY_ALLOW)
                     LOGGER.i(
                         "脚本审批：pkg=%s, allowed=%s, always=%s",
                         packageName, allowed, always
@@ -291,12 +377,80 @@ object CommandGuard {
     // 内部实现
     // ------------------------------------------------------------------
 
-    private fun nextId(): Long {
-        // 时间戳 + 进程内自增，保证同一毫秒内多次请求也互不覆盖。
-        // 用字符串拼接而不是位运算，避免 "shl 10" 触发 Long 溢出告警。
-        val seq = SEQ.incrementAndGet()
-        return "${System.currentTimeMillis()}$seq".toLong()
+    /**
+     * 等「界面真的出现在屏幕上」的就绪标记（`<id>.shown`）。
+     *
+     * 管理器侧 CommandGuardActivity 在 onCreate 里写这个标记；如果 Activity
+     * 因为后台限制根本没被创建，标记永远不会出现——这正是"客户端白等"的场景。
+     */
+    private fun waitUiShown(id: Long): Boolean {
+        val shown = File(DIR, "$id.shown")
+        val deadline = System.currentTimeMillis() + UI_SHOWN_TIMEOUT_MS
+        while (System.currentTimeMillis() < deadline) {
+            if (shown.isFile && shown.length() > 0) return true
+            try {
+                Thread.sleep(POLL_INTERVAL_MS)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return false
+            }
+        }
+        return false
     }
+
+    /**
+     * 校验答复里的 token，返回去掉 token 的正文（如 "ALLOW"）。
+     * 对不上返回空串 —— 调用方继续等待，绝不把可疑答复当作用户选择。
+     */
+    private fun verifiedReply(id: Long, raw: String): String {
+        val text = raw.trim()
+        if (text.isEmpty()) return ""
+        val suffix = ":" + tokenOf(id)
+        if (!text.endsWith(suffix)) return ""
+        return text.substring(0, text.length - suffix.length).trim()
+    }
+
+    /** App 每轮轮询都会写心跳；超过 15 秒没更新说明它被冻结或已退出。 */
+    private fun guardAlive(): Boolean {
+        val beat = File(DIR, "guard_heartbeat")
+        if (!beat.isFile) return false
+        return System.currentTimeMillis() - beat.lastModified() < GUARD_STALE_MS
+    }
+
+    /** 弹窗不可用类拒绝要留下审计，否则用户只看到"命令失败"，不知道是被谁拦的。 */
+    private fun audit(decision: String, packageName: String?, command: String, riskLevel: String) {
+        try {
+            val line = """{"ts":"${System.currentTimeMillis()}","source":"guard","pkg":"${packageName ?: ""}",""" +
+                """"uid":"","kind":"guard","riskLevel":"$riskLevel","decision":"$decision",""" +
+                """"argv":"${command.take(200).replace("\\", "\\\\").replace("\"", "\\\"")}"}"""
+            File(DIR, "shell_audit.jsonl").appendText(line + "\n")
+        } catch (t: Throwable) {
+            LOGGER.w(t, "写拦截审计失败")
+        }
+    }
+
+    private fun nextId(): Long {
+        // 2026-11-08（喵喵喵~）：文件名不能可猜。和 hook 侧一致：
+        // 毫秒左移 20 位异或 20 位随机数，避免别人提前抢写 $id.resp。
+        val beat = System.currentTimeMillis() shl 20
+        val rnd = java.security.SecureRandom().nextInt(1 shl 20).toLong()
+        return beat xor rnd xor (SEQ.incrementAndGet() and 0x3F)
+    }
+
+    /** 每次进程启动生成一个机密，用来派生每个请求的回执 token。 */
+    private val SUBMIT_SECRET: Long =
+        java.security.SecureRandom().nextLong() or 1L
+
+    /**
+     * 回执 token：只把 id 传给管理器（经 Intent extra），答复必须以
+     * `<VERB>:<token>` 的形式回来，服务端校验一致才认。
+     *
+     * 为什么需要：`.resp` 是 shell 预创建、chmod 0666 的握手文件，
+     * 任何能写它的身份都可能抢着写一个 `ALLOW` 进去。token 让"写进去"
+     * 不等于"被接受"——猜不到 token，抢写的答复会被忽略。
+     */
+    private fun tokenOf(id: Long): String =
+        java.lang.Long.toHexString((id xor SUBMIT_SECRET) * -7046029254386353131L)
 
     /**
      * 把请求写成 key=value 文本文件。命令原文可能含换行，统一把换行替换成
@@ -339,6 +493,8 @@ object CommandGuard {
                 append("riskLevel=").append(riskLevel).append('\n')
                 append("analysis=").append(analysis.replace('\n', ' ')).append('\n')
                 append("whitelisted=").append(whitelisted).append('\n')
+                // 2026-11-08（喵喵喵~）：回执 token，答复必须带回同一个值
+                append("token=").append(tokenOf(id)).append('\n')
                 append("command=")
                     .append(
                         command.take(MAX_CMD_LEN).replace('\n', ' ').replace('\r', ' ')
@@ -351,6 +507,17 @@ object CommandGuard {
             // 创建 .resp 会 EACCES，用户点「允许」也永远传不回服务端。
             // 这里由 shell 先创建同名空文件并 chmod 0666，app 只能写这一个
             // 已存在的文件，仍然不能列目录或伪造其它请求的答复。
+            // 2026-11-08（喵喵喵~）：确认框"就绪标记"。拉起成功不等于用户看得见——
+            // 后台启动 Activity 时 am start 照样返回 0，但界面不会出现。管理器在
+            // 界面真正创建时往这里写 1，服务端据此判断"框到底出来了没有"。
+            val shown = File(DIR, "$id.shown")
+            shown.delete()
+            shown.writeText("")
+            runCatching {
+                Runtime.getRuntime()
+                    .exec(arrayOf("chmod", "0666", shown.absolutePath))
+                    .waitFor()
+            }
             val resp = File(DIR, "$id.resp")
             resp.delete()
             resp.writeText("")
@@ -399,6 +566,8 @@ object CommandGuard {
                 .putExtra("riskLevel", riskLevel)
                 .putExtra("analysis", analysis)
                 .putExtra("whitelisted", whitelisted)
+                // 回执 token：管理器要把同一个值拼在答复后面
+                .putExtra("reply_token", tokenOf(id))
             ActivityManagerApis.startActivityNoThrow(intent, null, userId)
             true
         } catch (t: Throwable) {
@@ -449,9 +618,20 @@ object CommandGuard {
                 append("script=")
                     .append(script.take(MAX_SCRIPT_LEN).replace('\r', ' ').replace('\n', ' '))
                     .append('\n')
+                append("token=").append(tokenOf(id)).append('\n')
             }
             req.writeText(body)
 
+            // 2026-11-08（喵喵喵~）：脚本审批同样需要"界面就绪标记"，
+            // 否则 waitUiShown 永远等不到，会误判成"弹不出来"直接拒绝。
+            val shown = File(DIR, "$id.shown")
+            shown.delete()
+            shown.writeText("")
+            runCatching {
+                Runtime.getRuntime()
+                    .exec(arrayOf("chmod", "0666", shown.absolutePath))
+                    .waitFor()
+            }
             val resp = File(DIR, "$id.resp")
             resp.delete()
             resp.writeText("")
@@ -509,6 +689,9 @@ object CommandGuard {
 
     private fun cleanup(id: Long) {
         runCatching { File(DIR, "$id.req").delete() }
+        runCatching { File(DIR, "$id.shown").delete() }
+        // 2026-11-08（喵喵喵~）：答复文件用完先收回权限再删，别长期留 0666 空壳
+        runCatching { File(DIR, "$id.resp").setReadOnly() }
         runCatching { File(DIR, "$id.resp").delete() }
     }
 

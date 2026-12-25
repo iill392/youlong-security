@@ -14,6 +14,26 @@ import java.net.Socket
 import javax.net.ssl.SSLException
 
 class AdbWirelessHelper {
+    /** 兜底：部分 ROM 的 TLS 无线调试 mDNS 不广播时，从 /proc/net/tcp 找 uid=2000 的本地 adbd 监听端口。 */
+    fun discoverLocalAdbdPorts(): List<Int> {
+        val out = LinkedHashSet<Int>()
+        for (path in arrayOf("/proc/net/tcp", "/proc/net/tcp6")) {
+            try {
+                val lines = java.io.File(path).readLines()
+                for (line in lines.drop(1)) {
+                    val f = line.trim().split(Regex("\\s+"))
+                    if (f.size < 8 || f[3] != "0A" || f[7] != "2000") continue
+                    val local = f[1]
+                    val portHex = local.substringAfterLast(':')
+                    val port = portHex.toIntOrNull(16) ?: continue
+                    if (port in 1..65535) out.add(port)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        return out.toList()
+    }
+
     fun hasAdbPermission(host: String, port: Int): Boolean {
         FullDiagnostics.log("ADB-PERM", "hasAdbPermission host=$host port=$port")
         if (port !in 1..65535) return false
@@ -139,9 +159,10 @@ class AdbWirelessHelper {
         coroutineScope: CoroutineScope,
         onOutput: (String) -> Unit,
         onError: (Throwable) -> Unit,
-        onSuccess: () -> Unit = {}
+        onSuccess: () -> Unit = {},
+        forceRestart: Boolean = false
     ) {
-        FullDiagnostics.log("START", "startStellarViaAdb host=$host port=$port")
+        FullDiagnostics.log("START", "startStellarViaAdb host=$host port=$port forceRestart=$forceRestart")
         coroutineScope.launch(Dispatchers.IO) {
             try {
                 Log.d(AppConstants.TAG, "尝试通过ADB在${host}:${port}启动Stellar")
@@ -163,28 +184,48 @@ class AdbWirelessHelper {
                     return@launch
                 }
 
-                try {
-                    AdbClient(host, port, key).use { client ->
-                        client.connect()
-                        Log.i(AppConstants.TAG, "ADB已连接到${host}:${port}。正在执行启动命令...")
-                        FullDiagnostics.log("START", "ADB connected host=$host port=$port command=${Starter.detachedWirelessDebuggingCommand}")
+                var lastErr: Throwable? = null
+                var eofAfterFork = false
+                for (attempt in 1..4) {
+                    try {
+                        AdbClient(host, port, key).use { client ->
+                            client.connect()
+                            Log.i(AppConstants.TAG, "ADB已连接到${host}:${port}。正在执行启动命令...")
+                            val startCommand = if (forceRestart) {
+                                Starter.detachedWirelessDebuggingCommandRestart
+                            } else {
+                                Starter.detachedWirelessDebuggingCommand
+                            }
+                            FullDiagnostics.log("START", "ADB connected host=$host port=$port forceRestart=$forceRestart command=$startCommand")
 
-                        client.shellCommand(Starter.detachedWirelessDebuggingCommand) { output ->
-                            val outputString = String(output)
-                            onOutput(outputString)
-                            FullDiagnostics.log("START-OUT", outputString)
-                            Log.d(AppConstants.TAG, "Stellar启动输出片段: $outputString")
+                            client.shellCommand(startCommand) { output ->
+                                val outputString = String(output)
+                                onOutput(outputString)
+                                FullDiagnostics.log("START-OUT", outputString)
+                                Log.d(AppConstants.TAG, "Stellar启动输出片段: $outputString")
+                            }
                         }
+                        lastErr = null
+                        break
+                    } catch (_: java.io.EOFException) {
+                        FullDiagnostics.log("START", "ADB shell EOF (normal after fork)")
+                        Log.i(AppConstants.TAG, "ADB shell 流已关闭（服务进程已 fork，这是正常的）")
+                        lastErr = null
+                        eofAfterFork = true
+                        break
+                    } catch (e: Throwable) {
+                        lastErr = e
+                        FullDiagnostics.log("START-RETRY", "attempt=$attempt err=${e.javaClass.name}: ${e.message}")
+                        if (attempt < 4) Thread.sleep(600L * attempt)
                     }
-                } catch (_: java.io.EOFException) {
-                    FullDiagnostics.log("START", "ADB shell EOF (normal after fork)")
-                    Log.i(AppConstants.TAG, "ADB shell 流已关闭（服务进程已 fork，这是正常的）")
-                } catch (e: Throwable) {
-                    FullDiagnostics.log("START-ERR", "ADB connection/command failed: ${e.javaClass.name}: ${e.message}")
-                    Log.e(AppConstants.TAG, "ADB连接/命令执行失败", e)
-                    onError(e)
+                }
+                if (lastErr != null) {
+                    FullDiagnostics.log("START-ERR", "ADB connection/command failed: ${lastErr.javaClass.name}: ${lastErr.message}")
+                    Log.e(AppConstants.TAG, "ADB连接/命令执行失败", lastErr)
+                    onError(lastErr)
                     return@launch
                 }
+                if (eofAfterFork) FullDiagnostics.log("START", "command sent (shell EOF)")
 
                 // 2026-10-31：读回 /data/local/tmp 下的 launcher 日志。
                 // 这样即使 libstellar 在进入 Kotlin 前就退出，也能知道退出原因。
@@ -257,17 +298,10 @@ class AdbWirelessHelper {
     }
 
     fun shouldChangePort(currentPort: Int): Pair<Boolean, Int> {
-        val portEnabled = StellarSettings.getPreferences().getBoolean(TCPIP_PORT_ENABLED, true)
-        if (!portEnabled) return false to -1
-
-        val portStr = StellarSettings.getPreferences().getString(TCPIP_PORT, "")
-        if (portStr.isNullOrEmpty()) return false to -1
-
-        return try {
-            val newPort = portStr.toInt()
-            (newPort != currentPort && newPort in 1..65535) to newPort
-        } catch (_: NumberFormatException) {
-            false to -1
-        }
+        // 2026-11-28（用户反馈）：不再切换 adbd 端口。
+        // 旧逻辑会 adb tcpip <固定端口>，停止内置特权后不恢复，导致系统无线调试、
+        // MT 等其它 ADB 工具全都检测不到端口，只能重启手机。
+        // 现在始终使用系统当前无线调试端口，不再动 adbd。
+        return false to -1
     }
 }

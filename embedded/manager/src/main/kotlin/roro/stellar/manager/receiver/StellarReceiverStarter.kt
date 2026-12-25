@@ -18,20 +18,20 @@ import roro.stellar.manager.util.UserHandleCompat
 
 object StellarReceiverStarter {
 
-    fun start(context: Context, forceStart: Boolean = false) {
+    fun start(context: Context, forceStart: Boolean = false, forceRestart: Boolean = false) {
         if ((UserHandleCompat.myUserId() > 0 || Stellar.pingBinder()) && !forceStart) return
 
         when (StellarSettings.getLastLaunchMethod()) {
-            StellarSettings.LaunchMethod.ROOT -> rootStart() || adbStart(context)
-            StellarSettings.LaunchMethod.ADB -> adbStart(context)
+            StellarSettings.LaunchMethod.ROOT -> rootStart(forceRestart) || adbStart(context, forceRestart)
+            StellarSettings.LaunchMethod.ADB -> adbStart(context, forceRestart)
             StellarSettings.LaunchMethod.UNKNOWN -> {
                 Log.i(AppConstants.TAG, "缺少上次启动方式，使用兼容回退路径")
-                rootStart() || adbStart(context)
+                rootStart(forceRestart) || adbStart(context, forceRestart)
             }
         }
     }
 
-    private fun adbStart(context: Context): Boolean {
+    private fun adbStart(context: Context, forceRestart: Boolean): Boolean {
         if (!atLeast30 &&
             EnvironmentUtils.getAdbTcpPort() <= 0
         ) {
@@ -47,18 +47,23 @@ object StellarReceiverStarter {
             return false
         }
 
-        AdbStartWorker.enqueue(context)
+        if (forceRestart) {
+            AdbStartWorker.enqueueRestart(context)
+        } else {
+            AdbStartWorker.enqueue(context)
+        }
         return true
     }
 
-    private fun rootStart(): Boolean {
+    private fun rootStart(forceRestart: Boolean): Boolean {
         if (!Shell.getShell().isRoot) {
             Shell.getCachedShell()?.close()
             return false
         }
 
         try {
-            return Shell.cmd(Starter.internalCommand).exec().code == 0
+            val cmd = if (forceRestart) Starter.restartCommand else Starter.internalCommand
+            return Shell.cmd(cmd).exec().code == 0
         } catch (e: Exception) {
             Log.e(AppConstants.TAG, "Root 后台启动失败", e)
             return false

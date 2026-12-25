@@ -117,7 +117,8 @@ class CommandWhitelistActivity : ComponentActivity() {
         private const val PREFS = "stellar_command_whitelist"
         private const val KEY = "pkgs"
         private const val SERVER_DIR = "/data/local/tmp/stellar_guard"
-        private const val SERVER_FILE = "$SERVER_DIR/command_whitelist.txt"
+        /** 服务端受信通道允许写入的策略文件名。 */
+        private const val SERVER_FILE_NAME = "command_whitelist.txt"
         /** 与服务端 CommandAlwaysAllow 约定的记录文件。 */
         private const val SERVER_ALWAYS_FILE = "$SERVER_DIR/command_always_allow.txt"
 
@@ -243,20 +244,24 @@ class CommandWhitelistActivity : ComponentActivity() {
     }
 
     private fun syncToServer(pkgs: Set<String>) {
-        val body = if (pkgs.isEmpty()) {
-            ": > '$SERVER_FILE'; "
-        } else {
-            val quoted = pkgs.joinToString(" ") { shellQuote(it) }
-            "printf '%s\\n' $quoted > '$SERVER_FILE'; "
-        }
-        val cmd = "mkdir -p '$SERVER_DIR'; $body chmod 0666 '$SERVER_FILE'"
-        try {
-            Stellar.newProcess(arrayOf("sh", "-c", cmd), null, null).waitFor()
+        // 2026-11-02（安全问题修复）：不再用 shell 直接覆盖服务端白名单文件，
+        // 也不再 chmod 0666。改走 Stellar 的受信 Binder 通道：
+        // 服务端会校验调用方必须是管理器，并做包名 schema 校验 + 临时文件原子 rename。
+        val content = pkgs.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .sorted()
+            .joinToString("\n")
+        val ok = try {
+            Stellar.writePolicyFile(SERVER_FILE_NAME, content)
         } catch (t: Throwable) {
+            false
+        }
+        if (!ok) {
             runOnUiThread {
                 Toast.makeText(
                     this,
-                    "写入指令白名单失败：${t.message ?: "内置特权未连接"}",
+                    "写入指令白名单失败：内置特权未连接或策略校验未通过",
                     Toast.LENGTH_SHORT
                 ).show()
             }

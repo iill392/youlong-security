@@ -35,12 +35,13 @@ object ServerVersionWatcher {
                 val current = installedVersionCode()
                 if (current <= 0L) continue
                 if (initialVersion > 0L && current != initialVersion) {
-                    LOGGER.i("检测到 APK 版本变化: %d -> %d，自动重启服务端", initialVersion, current)
-                    ServerEventLog.log("检测到 APK 版本变化 ${initialVersion} -> ${current}，准备自动重启服务端")
-                    if (restartWithInstalledApk()) {
-                        // 新服务端会重新开始监视；旧线程结束即可。
-                        break
-                    }
+                    // 2026-11-29（用户定稿）：服务端自己不再自动重启。
+                    // 旧逻辑会 kill 旧服务端并用新 APK 拉起，造成升级后“内置特权一直掉”；
+                    // 而且它 kill 的是 stellar_server 名字，会误杀官方 Stellar。
+                    // 现在只记录，由用户重新激活内置特权时再换新代码。
+                    LOGGER.i("检测到 APK 版本变化: %d -> %d，仅记录，不自动重启", initialVersion, current)
+                    ServerEventLog.log("检测到 APK 版本变化 ${initialVersion} -> ${current}，仅记录，不自动重启服务端（需要时请重新激活内置特权）")
+                    break
                 }
             }
         }, "Server-Version-Watcher").apply { isDaemon = true }.start()

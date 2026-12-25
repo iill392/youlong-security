@@ -72,6 +72,11 @@ class SelfStarterService : Service(), LifecycleOwner {
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
         Log.i(AppConstants.TAG, "自启动服务正在启动")
 
+        if (StellarSettings.isUserStopped(this)) {
+            Log.i(AppConstants.TAG, "用户已主动停止内置特权，跳过自启动服务")
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (Stellar.pingBinder()) {
             Log.i(AppConstants.TAG, "Stellar已在运行，停止服务")
             stopSelf()
@@ -119,6 +124,11 @@ class SelfStarterService : Service(), LifecycleOwner {
     }
 
     private fun changeTcpipPortThenStart(host: String, currentPort: Int) {
+        if (StellarSettings.isUserStopped(this)) {
+            Log.i(AppConstants.TAG, "发现端口后用户已停止内置特权，取消自启动")
+            stopSelf()
+            return
+        }
         val (shouldChange, newPort) = adbWirelessHelper.shouldChangePort(currentPort)
         if (!shouldChange) {
             startStellarViaAdb(host, currentPort)

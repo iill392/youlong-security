@@ -21,6 +21,7 @@ import roro.stellar.server.util.Logger
 import roro.stellar.server.util.PackageManagerCompat
 import roro.stellar.server.util.ProviderDiscovery
 import roro.stellar.server.util.UserHandleCompat.PER_USER_RANGE
+import java.io.File
 import kotlin.system.exitProcess
 
 object BinderSender {
@@ -88,8 +89,11 @@ object BinderSender {
                             hasShizukuProvider
 
                     if (shizukuSupport) {
+                        // 2026-11-08（回滚）：把兼容 Binder 推给 Shizuku 管理器会让它白屏
+                        // （管理器拿到我们的 Stub 后调不通若干接口，Compose 界面直接空掉）。
+                        // 在兼容层补齐之前，管理器这一跳不推，恢复原来的行为。
                         if (pi.requestedPermissions?.contains(SHIZUKU_MANAGER_PERMISSION) == true) {
-                            LOGGER.i("sendBinder：跳过 Shizuku 管理器：%s", packageName)
+                            LOGGER.i("sendBinder：跳过 Shizuku 管理器（避免其界面异常）：%s", packageName)
                             continue
                         }
 
@@ -141,8 +145,43 @@ object BinderSender {
         LOGGER.w("sendBinder：uid=%d 的所有包都不满足条件，未发送 Binder", uid)
     }
 
-    fun register(stellarService: StellarService?) {
-        BinderSender.stellarService = stellarService
+    private fun isManagerUid(uid: Int): Boolean =
+        initialManagerUid != -1 && initialManagerUid == uid
+
+    /**
+     * 2026-11-30：管理器进程是否还在运行（按 uid 扫 /proc，不依赖 AMS 可见性）。
+     * 只用于周期补投：进程不在时不主动拉起 App，避免凭空唤醒。
+     */
+    fun isManagerProcessRunning(): Boolean {
+        val managerUid = try {
+            if (initialManagerUid != -1) initialManagerUid else {
+                PackageManagerCompat.getApplicationInfo(MANAGER_APPLICATION_ID, 0, 0)?.uid ?: -1
+            }
+        } catch (_: Throwable) {
+            -1
+        }
+        if (managerUid < 0) return false
+        val proc = File("/proc")
+        val entries = proc.listFiles() ?: return false
+        for (entry in entries) {
+            if (!entry.name.all { it.isDigit() }) continue
+            try {
+                val status = File(entry, "status")
+                if (!status.isFile) continue
+                status.useLines { lines ->
+                    for (line in lines) {
+                        if (!line.startsWith("Uid:")) continue
+                        val uids = line.substringAfter("Uid:").trim().split(Regex("\\s+"))
+                        return uids.any { it.toIntOrNull() == managerUid }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        return false
+    }
+
+    fun register(stellarService: StellarService?) {        BinderSender.stellarService = stellarService
 
         val ai = PackageManagerCompat.getApplicationInfo(MANAGER_APPLICATION_ID, 0, 0)
         if (ai != null) {
@@ -220,6 +259,11 @@ object BinderSender {
             LOGGER.w("Shizuku 接管：Shizuku 兼容服务尚未就绪，跳过补投")
             return
         }
+        // 2026-11-08（白屏根因，已回滚这一段）：绝对不能把我们的兼容 Binder 投给
+        // Shizuku 管理器——它一打开就要调 getApplications / getManagers /
+        // getLatestConfig 这些管理接口，我们这份 Stub 没实现，界面直接白屏。
+        // 设计定稿：**管理器只连真 shizuku_server，我们的 proxy 只给第三方客户端**。
+        LOGGER.i("Shizuku 补投：管理器保持真服务端，只向客户端投递兼容 Binder")
         val flags = (PackageManager.GET_PROVIDERS or PackageManager.GET_PERMISSIONS).toLong()
         val packages = PackageManagerCompat.getInstalledPackagesNoThrow(flags, 0)
         var total = 0
@@ -358,9 +402,23 @@ object BinderSender {
             ) {
                 LOGGER.w("检测到管理器 UID gone，检查管理器是否仍然安装")
                 mainHandler.postDelayed({
-                    val ai = PackageManagerCompat.getApplicationInfo(MANAGER_APPLICATION_ID, 0, 0)
+                    // 2026-11-30：PM 一次返回 null 不代表已卸载（更新/系统忙都会）。
+                    // 连续确认 3 次都查不到才退出。
+                    var ai = PackageManagerCompat.getApplicationInfo(MANAGER_APPLICATION_ID, 0, 0)
+                    var retries = 0
+                    // 2026-12-06：MIUI/系统繁忙时 PM 可能连续返回 null，不能 3 次就判卸载。
+                    while (ai == null && retries < 10) {
+                        retries++
+                        try {
+                            Thread.sleep(1000)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                        ai = PackageManagerCompat.getApplicationInfo(MANAGER_APPLICATION_ID, 0, 0)
+                    }
                     if (ai == null) {
-                        LOGGER.w("管理器应用已卸载，退出服务")
+                        LOGGER.w("管理器应用已卸载（确认 10 次），退出服务")
+                        ServerFullLog.log("BINDER", "manager app confirmed uninstalled, exit")
                         exitProcess(ServerConstants.MANAGER_APP_NOT_FOUND)
                     } else {
                         LOGGER.i("管理器应用仍然存在，可能只是进程终止")
@@ -371,13 +429,32 @@ object BinderSender {
 
         @Throws(RemoteException::class)
         fun uidStarts(uid: Int) {
+            // 2026-12-12：UidObserver 的 active/cached/idle 回环会把这里刷爆——
+            // sendBinder 调 Provider 又触发 UID 状态变化，真机上 2ms 一次、日志被
+            // “Single process limit 50/s”截断，还会挤占 Binder 线程，导致 App 的
+            // newProcess 迟迟排不上队（更新后探针心跳卡死就是这个窗口）。
+            // 每 uid 最多 1 秒投一次；管理器进程不在时直接跳过，等 active 再投。
+            val now = System.currentTimeMillis()
+            synchronized(UID_SEND_LOCK) {
+                val last = UID_LAST_SEND[uid] ?: 0L
+                if (now - last < 1000L) return
+                UID_LAST_SEND[uid] = now
+            }
+            if (BinderSender.isManagerUid(uid) && !BinderSender.isManagerProcessRunning()) {
+                return
+            }
+
+            // 2026-11-30（用户反馈“总是掉特权”）：原来 UID 已在列表里就直接 return。
+            // App 有独立 :guard 进程，主进程被杀时 UID 不一定会 gone；主进程重启后
+            // 这里的去重会让服务端不再投 Binder，表现为服务端活着但 App 永远连不上。
+            // 现在每次 active/cached/idle 事件都真正尝试投递一次（sendBinder 本身按包去重）。
             synchronized(UID_LIST) {
-                if (UID_LIST.contains(uid)) {
-                    LOGGER.v("UID %d 已经启动", uid)
-                    return
+                if (!UID_LIST.contains(uid)) {
+                    UID_LIST.add(uid)
+                    LOGGER.v("UID %d 启动", uid)
+                } else {
+                    LOGGER.v("UID %d 已记录，重新补投一次 Binder", uid)
                 }
-                UID_LIST.add(uid)
-                LOGGER.v("UID %d 启动", uid)
             }
 
             if (initialManagerUid != -1) {
@@ -397,10 +474,15 @@ object BinderSender {
                     LOGGER.v("UID 已移除启动记录：uid=%d", uid)
                 }
             }
+            synchronized(UID_SEND_LOCK) {
+                UID_LAST_SEND.remove(uid)
+            }
         }
 
         companion object {
             private val UID_LIST: MutableList<Int> = ArrayList()
+            private val UID_SEND_LOCK = Any()
+            private val UID_LAST_SEND = HashMap<Int, Long>()
         }
     }
 }

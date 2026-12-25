@@ -27,6 +27,7 @@ import kotlinx.coroutines.launch
 import roro.stellar.Stellar
 import roro.stellar.manager.BuildConfig
 import roro.stellar.manager.StellarSettings
+import roro.stellar.manager.application
 import roro.stellar.manager.common.state.Resource
 import roro.stellar.manager.model.FeatureAvailability
 import roro.stellar.manager.model.RestrictedFeature
@@ -34,6 +35,7 @@ import roro.stellar.manager.model.ServiceStatus
 import roro.stellar.manager.startup.command.Starter
 import roro.stellar.manager.util.EnvironmentUtils
 import roro.stellar.manager.util.UserHandleCompat
+import roro.stellar.manager.ui.features.manager.ManagerActivity
 import java.util.concurrent.TimeUnit
 
 class HomeViewModel : ViewModel() {
@@ -120,10 +122,9 @@ class HomeViewModel : ViewModel() {
                 _serviceStatus.postValue(Resource.success(status))
 
                 val prefs = StellarSettings.getPreferences()
-                val lastVersion = prefs.getInt(StellarSettings.LAST_VERSION_CODE, BuildConfig.VERSION_CODE)
-                if (status.isRunning && lastVersion < BuildConfig.VERSION_CODE) {
-                    restartService()
-                }
+                // 2026-11-30（用户反馈“开启后总是掉特权”）：版本变化只记录，不再自动
+                // 用 --restart 杀服务端。升级后的换新交给激活流程/健康恢复；这里静默重启
+                // 会在用户打开管理器首页时把正在工作的服务端杀掉。
                 prefs.edit().putInt(StellarSettings.LAST_VERSION_CODE, BuildConfig.VERSION_CODE).apply()
             } catch (_: CancellationException) {
             } catch (e: Throwable) {
@@ -133,9 +134,19 @@ class HomeViewModel : ViewModel() {
     }
 
     fun restartService() {
-        if (!Stellar.pingBinder()) return
+        if (!Stellar.pingBinder()) {
+            // 停止态没有 Binder：进入显式激活页，由它取得激活所有权后再清闩锁并真正启动。
+            val intent = ManagerActivity.createStarterIntent(
+                application, isRoot = false, host = "127.0.0.1", port = 0
+            ).apply {
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            application.startActivity(intent)
+            return
+        }
+        StellarSettings.clearUserStop(application)
         try {
-            Stellar.newProcess(arrayOf("sh", "-c", Starter.internalCommand), null, null)
+            Stellar.newProcess(arrayOf("sh", "-c", Starter.restartCommand), null, null)
         } catch (_: Throwable) {}
     }
 }

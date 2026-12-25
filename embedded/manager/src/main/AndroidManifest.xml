@@ -186,13 +186,6 @@
             android:label="指令拦截白名单"
             android:theme="@style/StellarManagerTheme" />
 
-        <!-- 2026-10-25 新增：ADB 防护（无线/TCP ADB 关闭、维护模式、恢复入口） -->
-        <activity
-            android:name=".authorization.AdbGuardActivity"
-            android:exported="false"
-            android:label="ADB 防护"
-            android:theme="@style/StellarManagerTheme" />
-
         <!--
           ==================================================================
           ⚠️ 本工程新增：命令安全拦截对话框 CommandGuardActivity
@@ -313,12 +306,14 @@
             </intent-filter>
         </receiver>
 
+        <!-- 2026-12-12：只由本应用（StellarHealth）发送，改成非导出。
+             否则任意第三方 App 都能广播 REQUEST_BINDER，配合“命令超时强制重启”
+             就能反复拉起/杀掉内置特权（DoS）。外部没有发送方。 -->
         <receiver
             android:name=".receiver.StellarReceiver"
             android:directBootAware="true"
             android:enabled="true"
-            android:exported="true"
-            tools:ignore="ExportedReceiver">
+            android:exported="false">
             <intent-filter>
                 <action android:name="roro.stellar.intent.action.REQUEST_BINDER" />
             </intent-filter>

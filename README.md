@@ -1,201 +1,465 @@
 # 游龙安全护盾（YouLong Security Shield）
 
-**免 Root 的 Android 安全防护与应用风险治理工具**
+**面向 Android 的安全防护与恶意应用治理工具**
 
-> 当前版本：**V91 / 9.9.60**  
-> 最新源码分支：`sync/v91`  
-> 项目状态：持续维护中
+当前源码版本：**10.5.41**
 
----
+游龙安全护盾是一个独立 Android 应用，采用 WebView 前端 + Java/Kotlin 原生层 + C/C++ 原生层，并在工程内源码级集成 Stellar 特权框架（基于 Stellar 修改，内含 Shizuku 兼容代码）。本仓库只提交源码与必要资源，**不包含任何签名密钥库、签名证书、私钥、签名口令或发布用 APK**。
 
-## 一、这是什么
+> 本项目不是 Stellar、Shizuku 官方产品；相关商标与版权归各自权利人所有。许可与第三方声明见 `COPYRIGHT.md`、`THIRD_PARTY_NOTICES.md`、`NOTICE`、`LICENSES/`。
 
-游龙安全护盾是一个独立的 Android 安全工具，采用 **WebView 前端 + 原生 Java/Kotlin + NDK/C++ + 内置特权内核** 的混合架构。
+## 一、主要功能
 
-它不是 Stellar 或 Shizuku 的官方产品，而是在本工程中**源码级内置**了开源特权框架 [Stellar](https://github.com/roro2239/Stellar)（Shizuku 的深度定制分支）。因此不需要额外安装 Stellar 或 Shizuku App，也能在本应用内启动特权服务，以 Android `shell`（uid 2000）身份执行受控的系统操作。
+- **实时守护**：前台服务、无障碍前台识别、黑名单应用拦截与多档处置策略。
+- **病毒库自动拦截**：远程包名库、应用名库、关键字库与 APK 内容特征库联合检测。
+- **锁机样本处置**：命中后每 **5 秒**循环尝试强停，每 **10 秒**独立弹窗告警；内置特权不可用时使用本地回桌面 + `killBackgroundProcesses` 兜底。
+- **白名单优先**：加入白名单后不再拦截该应用的指令、停止进程或弹出处置窗口。
+- **紧急逃生**：摇一摇（自定义力度 5–41）与连续音量键触发。
+- **内置特权与 Root 兼容**：无线 ADB 配对、受控 shell、命令审批、脚本审查、Root Broker 与删除监护。
+- **自保能力**：双进程守护、自愈服务、无障碍/权限恢复与运行日志。
+- **环境检测**：Root、模拟器、调试/Frida、虚拟多开、私有 ADB、PHOENIX 等环境识别。
 
-应用包名：`com.youlong.hd`
+## 二、针对的病毒与高风险特征
 
----
+> 以下为截至 2026-12-25 从公开病毒库服务获取并整理的当前特征概览。远程名单会持续更新，实际检测以应用运行时拉取的最新数据为准。白名单应用始终跳过检测与处置。
 
-## 二、主要能力
+### 2.1 远程包名库
 
-| 能力 | 说明 |
-|---|---|
-| 实时守护 | 前台服务常驻，按设定周期检查前台应用与风险状态 |
-| 多档拦截 | 基础 / 日常 / 超级 / 极强 / 终结等多档策略，按风险等级处置 |
-| 紧急逃生 | 连续按音量键或用力摇一摇，触发紧急救援流程 |
-| 病毒扫描 | 本地特征匹配与风险应用扫描，支持自动处理策略 |
-| 应用风险治理 | 读取已安装应用、风险权限、黑名单、白名单与冻结管理 |
-| 无障碍辅助 | 监听前台窗口变化、音量键事件，用于守护与逃生 |
-| 内置特权服务 | 免 Root 启动 Stellar 特权服务，执行受控 shell 操作 |
-| 自保 watchdog | 自己被停用、组件被关、进程被停或特权服务丢失时尝试恢复 |
-| 日志与自检 | 崩溃日志、运行轨迹、服务状态与诊断入口 |
+- 100% 病毒包名：**95** 个唯一包名
+- 可能病毒包名：**23** 个唯一包名
+- 两类合计（去重）：**115** 个
+- 主要针对：终末神明 / TerminalDeity 系列、Mio 锁机系列、各类锁机/勒索/恶搞样本、锁机生成器、外挂直装、注入/框架/防封工具、查询/盗号/引流类工具、仿冒或对抗游龙的样本。
 
-### V91 的主要调整
+<details>
+<summary>100% 病毒包名（95 个）</summary>
 
-- **V84**：Stellar / Shizuku 权限对全部应用预授权，减少“应用未请求权限就无法使用”的问题；
-- **V85**：删除广告跳过扫描逻辑、性能模式与 FPS 监控旧代码，精简无障碍服务；
-- **V86**：未授予“读取应用列表”权限时，在首页显示授权横幅，不再自动跳应用信息页；
-- **V87**：自保只恢复自身，删除冻结嫌疑应用、归因和黑名单强停逻辑；
-- **V88 / V90**：白名单管理改为后台加载；应用图标按可见行懒加载，兼顾速度和图标展示；
-- **V91**：内置特权管理器底部导航隐藏“授权应用”入口，但保留页面、路由和授权逻辑。
+- `mio.terminaldeity.plus`
+- `mio.terminaldeity.pro`
+- `com.com.91`
+- `com.youlong.pvyxzufr`
+- `com.lemon.lock`
+- `com.Carol.nb`
+- `com.Mixo.XiaoBao`
+- `com.harmoxidev2`
+- `mio.terminal.deity`
+- `com.Tong.nb`
+- `com.stardrop.nova`
+- `com.example.apq`
+- `example.xfc.pro`
+- `example.neicun.baozha`
+- `com.catloving.lock`
+- `io.github.dogguard`
+- `io.github.birdkill`
+- `io.github.dogdev`
+- `com.optimizer.x`
+- `com.my.newprodns`
+- `com.examjdgjshvsjsjbwbjshple.lock`
+- `Fuck.Gao`
+- `com.iednq.cange.tfebc`
+- `com.tinyufuzhu.tinyu`
+- `com.cange.wd`
+- `com.rainbowcat`
+- `cqsgk.com`
+- `com.optimizer.y`
+- `com.ultimate.virus.simulator`
+- `xiaote.demo.kill.youlong`
+- `com.synb666`
+- `com.cibie.superhudun`
+- `com.agift`
+- `com.nm.Eiy`
+- `com.xielunyan.xlynb`
+- `com.Mixo.xb`
+- `com.mycompany.myapp`
+- `xiaote.demo.kill.safe`
+- `com.qixi.ZheGeNB666`
+- `com.WBKHNB`
+- `com.luadecai.tool`
+- `com.xd.androi`
+- `com.heikekaaikaa.app`
+- `duola.t`
+- `com.xiaisuzuiniubio`
+- `com.mf.xb`
+- `tl.cnmb666`
+- `com.zidongdianjiqi`
+- `com.cange.vutyd.gcvix`
+- `dadongbei.shi.wodejiaxiang`
+- `com.mofsdfdsffdedswewrile.myapp1121447`
+- `dclnb.ylk`
+- `com.b`
+- `com.klshijie.cs`
+- `com.runaway.pluing`
+- `com.kaigui.applocker`
+- `com.qq2973357235.wzasj`
+- `com.servers.ozzbzk`
+- `com.cange.kbzxg.waosv`
+- `com.primatelabs.geekbench11451427403`
+- `com.vivo.tws.vivotws`
+- `com.tikttok.a11y`
+- `com.umhkmqa.a11y`
+- `jp.npmjf.akgsfp`
+- `com.example.mynative.xuemei`
+- `mio.Anohana`
+- `com.tg.minvy54.memz`
+- `com.xiaoshannb.lock`
+- `com.service.device.android.app`
+- `com.sssp`
+- `com.prank.bsod`
+- `hztesyhffsxtjryqv.klptnrsblerooiyes.kwbmnbaocvow`
+- `com.system.update`
+- `mio.android.shell`
+- `com.liruiwznb`
+- `com.io.mrafy.home.gh.io.mrafy.home.gh`
+- `com.wtu.cgc`
+- `com.ontvjxxm.ihzrfws`
+- `io.urban.life`
+- `net.prism.board`
+- `mio.TerminalDeity.Ultra`
+- `com.xiaonan.phoenix`
+- `com.vt.launcher`
+- `com.awu.toolbox`
+- `xiaote.demo.kill.god`
+- `com.phoenix.nshell`
+- `com.phoenix.host`
+- `com.youlongtoos`
+- `com.nightjar.core`
+- `com.nightjars.helix`
+- `com.yanshensu.app.debug`
+- `mio.lock.zhi6`
+- mio.lock.zhi 6
+- `com.son.lock`
+- `com.lalala.guard`
 
-> V91 起，Stellar / Shizuku 权限默认对应用强制放行，授权范围明显扩大。该行为适合受控设备或自用场景，不适合作为多用户公共设备上的默认安全配置。
+</details>
 
----
+<details>
+<summary>可能病毒包名（23 个）</summary>
 
-## 三、技术架构
+- `com.mycompany.myapp`
+- `com.example.apq`
+- `com.example.wzalock.jqb`
+- `hxr.qt.dqmutyfkhy80`
+- `com.example.testapp`
+- `com.example.lock`
+- `com.doubao.hackbox`
+- `com.my.newproject7`
+- `com.example.cmlock`
+- `com.example.guard`
+- `com.chuimou.myapp`
+- `com.zipext.app`
+- `com.horrorAngela3`
+- `jp.npmjf.akgsfp`
+- `com.snrjc.app`
+- `com.lockgen.template.app`
+- `hou.waitao`
+- `com.lingke.suo`
+- `com.exjdbrhdydgdhudhdheudhfufufhfhfhhehdhmple.lock`
+- `cn.lingdun.overlay`
+- `com.prank.rootmaster`
+- `com.wodapp`
+- `com.mx.lz`
 
-```
-┌──────────────────────────── 单 APK（com.youlong.hd）────────────────────────────┐
-│                                                                              │
-│  WebView 前端（app/src/main/assets/index.html，JS Bridge）                    │
-│        ↕                                                                     │
-│  原生 Java 层（Activity / Service / 无障碍 / 覆盖层 / 守护 / 权限）             │
-│        ↕                                                                     │
-│  内置 Stellar 特权框架（manager / server / api / provider / aidl / native）    │
-│        ↕ Binder                                                              │
-│  stellar_server（shell uid 2000，由本应用启动的独立进程）                       │
-│                                                                              │
-└──────────────────────────────────────────────────────────────────────────────┘
-```
+</details>
 
-- **前端**：主界面为 WebView 单页应用，通过 `@JavascriptInterface` 与原生通信；
-- **原生层**：负责守护服务、无障碍、悬浮窗、应用风险、白名单、自保、日志等；
-- **特权层**：Stellar 服务端与客户端 API 源码级编译进 APK，不依赖外部 App；
-- **原生管理器**：内置特权管理器使用 Jetpack Compose / Material 3。
 
----
+### 2.2 远程应用名称库与关键字
 
-## 四、目录结构
+- 100% 病毒应用名：**162** 个
+- 可能病毒应用名：**28** 个
+- 可疑关键字：**7** 个
+
+**当前可疑关键字**：`辞别`、`大狗叫`、`直装`、`锁机生成器`、`锁机生成`、`锁机`、`张豪`
+
+名称库覆盖锁机、锁机生成器、外挂/直装/自瞄/破解、注入框架、ROOT/免 Root 工具箱、查询与盗号工具、色情引流应用，以及带“游龙/护盾”字样的仿冒或对抗版本。
+
+<details>
+<summary>100% 病毒应用名（162 个）</summary>
+
+- `终末神明plus`
+- `终末神明Pro`
+- `反派`
+- `锁机`
+- `午夜福利`
+- `QQ装逼代码`
+- `辞别超级护盾`
+- `天眼查询`
+- `未知.sapk`
+- `传说之巅`
+- `AK直装`
+- `安全杀手`
+- `最强锁机`
+- `眼泪笑了`
+- `斯大林病毒`
+- `一份礼物`
+- `ZeroPosed`
+- `卡巴吉斯锁`
+- `锁机病毒`
+- `深城锁机`
+- `JK和平防封3.0直装`
+- `病毒`
+- `柏停1666`
+- `我的世界制裁盒子公益`
+- `终末神明`
+- my 中国是杀死你
+- `DY直装`
+- `大狗叫免root工具箱`
+- `大狗叫牛逼杀毒`
+- `全自动思维扣字`
+- `染验定制框架`
+- 小史 破解
+- `大狗提权助手`
+- `Carol公安查询系统`
+- `YH创新`
+- `无障碍闪电博士`
+- `最新盗Q软件35`
+- `无障碍锁机`
+- `免费应用后台`
+- `腾龙十层锁机生成器`
+- `深成黄片获取(正版无毒)`
+- `阿物生成器`
+- `辞别最强锁机2.0`
+- `辞别锁机2.0`
+- `辞别2.0`
+- `辞别`
+- `網锦龍艾刀关`
+- `安全锁机测试`
+- `伊尔潘直装科技5.2`
+- `屿沫之神`
+- `雨雾之神`
+- `大狗叫生成器`
+- `大狗叫病毒`
+- `大狗叫锁机病毒`
+- `NBT刷物`
+- `系统病毒`
+- `打开直接手机变黑砖`
+- `破Q最新软件9`
+- `7891`
+- `防游龙`
+- `小黄鸭科技（免root）`
+- `JS科技`
+- `天眼查询系统`
+- `听语辅助9.0`
+- `哀愈盒子6.0`
+- `SuierkuTemp`
+- `Myeggsmallpowder3`
+- `李龙有面`
+- `李龙有面1.0`
+- `李龙有面2.0`
+- `OMeuMundoEstáLáFora`
+- `鹤鹤之神`
+- `简单的普通锁机`
+- `Runaway[破解版]`
+- `开柜软件`
+- DY 直装
+- `czr高参免费参数`
+- `天眼巡查`
+- `世界盒子工具`
+- `跑路科技`
+- `寻光公益容器`
+- `远离手机`
+- `Ultra悬浮插件`
+- `游龙护盾专业版`
+- `游龙安全护盾专业版`
+- `哲哥`
+- `哲哥有面`
+- `游龙没面`
+- `自动滑屏`
+- `神龙开户`
+- My coolkid Tom（复刻版）
+- `开户助手`
+- `liuyang空间站`
+- `不知名锁机生成器`
+- `夜神锁机生成2.0`
+- `腾讯过人脸`
+- `凉辰辅助`
+- `后世`
+- `守护宝`
+- `51吃瓜`
+- `作业帮二代`
+- `苏尔克病毒`
+- `游龙`
+- `金砖弱网`
+- `少羽直装科技`
+- `直装科技`
+- `R4NS0M`
+- `R4NSOM`
+- `小满公益直装`
+- `反锁机(纯无障碍版)`
+- `锁机病毒生成器`
+- `锁机助手`
+- `DT科技`
+- `野生狗奶·永恒之力`
+- `女鬼科技3.5.29.4`
+- `DOBROTA`
+- `手机版彩虹猫病毒`
+- `1000个方块牛不牛逼？`
+- `小善外挂修改[公益版]`
+- My horror Android 56
+- `教育帮管控`
+- `Monoxide.exe`
+- `嘎子卖酸奶`
+- `极御毁灭者`
+- `极御测试`
+- `极御安全测试`
+- `极御毁灭测试`
+- `极御毁灭`
+- `Dclt辅助`
+- `专业root工具AAA`
+- `91免费看`
+- `LMK击杀测试`
+- دوودواڭاكد؟ د8د8دﻻسجوس؟ ۋ¥كدڭۋۆ خۋۆدۇ
+- `大狗叫反安全软件`
+- `360危险卫士`
+- `全网超级查询库`
+- `张豪全防2.0`
+- `TerminalDeityUltra`
+- `张豪全防`
+- `二代张豪`
+- `终末神明5.0`
+- `毁神者`
+- `ShaoJiCore`
+- `游龙杀毒安全版`
+- `飞天有害锁机`
+- my horror张豪1
+- `吊打游龙`
+- `碾压游龙`
+- `游龙安全护盾豪华版`
+- `寻星辅助`
+- `凌盾`
+- `游龙工具内测版`
+- `游龙安全护盾内测版`
+- `豆干自动注入`
+- `楚雨荨AI自瞄(全游戏通用)`
+- `衍神速`
+- `TerminalDeity`
+- `TerminalDeityPlus`
+- `TerminalDeityPro`
+- `皆成守护孩子端`
+- `啦啦啦防毒`
+- `皆成守护`
+
+</details>
+
+<details>
+<summary>可能病毒应用名（28 个）</summary>
+
+- `锁机生成器`
+- `外挂`
+- `1`
+- `机生成器`
+- `黑曼巴启动器`
+- `辞别`
+- `大狗叫`
+- `生成器`
+- `李龙`
+- `爱你老己`
+- `守护宝`
+- `皆成守护`
+- `AcFan`
+- 九 五
+- `JMComic2`
+- `JMComic3`
+- `家长守护`
+- `阳光守护`
+- `白菜对我笑`
+- `恶搞`
+- `CA科技`
+- CA 科技
+- `synb`
+- `少羽NB`
+- `少羽牛逼`
+- `少羽牛b`
+- `52社区`
+- `泠科锁`
+
+</details>
+
+
+### 2.3 APK 内容特征家族
+
+内容特征库通过证书哈希、包名、整包哈希、DEX 哈希、资产哈希、高/低特异字符串、结构指纹、行为规则与 IOC 识别换壳、随机包名和重新签名样本。
+
+| 家族标识 | 显示名 | 明确包名 | 当前特征规模 |
+|---|---|---|---|
+| `TerminalDeityUltra` | 终末神明Ultra | `mio.TerminalDeity.Ultra` | 9 个 DEX 哈希 / 2 个资产哈希 / 7 个高特异 token / 12 条行为规则 |
+| `StudioFamily` | 阿物生成器 | `com.lockgen.studio` | 1 个 DEX 哈希 / 0 个资产哈希 / 0 个高特异 token / 0 条行为规则 |
+| `ProFamily` | 终末神明Pro | `mio.Anohana` | 4 个 DEX 哈希 / 0 个资产哈希 / 0 个高特异 token / 0 条行为规则 |
+
+### 2.4 内置兜底特征
+
+**Mio / 锁机木马内置 token**：
+
+`miozhi_ball`, `mio.lock.zhi`, `mio/lock/zhi`, `mio/lock/kill`, `ZhiAccessibilityService`, `PasswordRequestReceiver`, `mio.lock.kill.randomizer`
+
+**锁机家族 APK 资产特征**：
+
+`assets/bin/kill_fast`、`assets/bin/sweep`、`assets/bin/a11y_block`、`assets/bin/hunt`、`assets/bin/hunt_keeper`、`assets/bin/suppress`
+
+### 2.5 本地硬编码高危包名
+
+以下 16 个包名在应用本地常量中，用于危险应用扫描的高危标记：
+
+- `com.cange.wd`
+- `com.mycompany.application`
+- `com.liangcheng.mini`
+- `c18.dhmgbup.pgmt.tnecnet.moc.abef971.m0`
+- `com.huge.p34366425`
+- `com.i6b401775ea8ced552`
+- `com.i9236f23a6f538c44`
+- `com.i838d322f2a6b750a`
+- `com.Tsc`
+- `com.my.evil.tim`
+- `com.zz166666556`
+- `com.Qinjian`
+- `com.qq2973357235.wzasj`
+- `com.nancisancongsuoji`
+- `com.Mixo.XiaoBao`
+- `com.Tong.nb`
+
+### 2.6 私有 ADB 与内置特权壳特征
+
+- 原生库/文件名：`libphoenix`、`libadbd`、`libshizuku`、`libadb`
+- DEX 字符串：`com.phoenix.host.bridge.IPrivileged`、`phoenix.bridge`、`com.phoenix.nshell.bridge`、`NshellBridgeProvider`、`rikka.shizuku`、`adb shell`、`CNXN`
+- 行为：普通应用 UID 监听本机 ADB 端口，或拉起 `adbd`、`libadb`、`phoenix_bridge`、`app_process` 子进程
+
+该扫描仅记录环境特征；命中锁机家族资产特征时才进入锁机样本隔离与处置流程。
+
+### 2.7 Root / 虚拟化环境识别对象
+
+- Root 管理器：Magisk、KernelSU、KSU Next、APatch、SuperSU、Superuser、KingRoot、Kingo、Dhizuku
+- 多开/虚拟容器：LBE 平行空间、Parallel Space、360 分身、DualSpace、VirtualApp、VA Exposed、VPhone、PirateKing Hook、ZeroOne Fake 等
+- 特权/ADB 生态：Shizuku、PHOENIX、Nightjar 及 Stellar 管理器
+
+这些主要用于环境识别、兼容与自保，不等同于全部自动卸载。
+
+## 三、目录结构
 
 ```text
-anquan/
-├─ app/                        宿主应用：Java、前端资源、服务、无障碍、守护逻辑
-│  └─ src/main/assets/         前端页面与自保脚本
-├─ embedded/
-│  ├─ manager/                 内置特权管理器（Compose UI）
-│  ├─ server/                  特权服务端
-│  ├─ api/                     客户端 API
-│  ├─ provider/                StellarProvider
-│  ├─ aidl/                    Stellar AIDL
-│  └─ shizuku-*/               Shizuku 兼容层
-├─ docs/                       说明文档
-├─ LICENSE                     Apache License 2.0（本项目自有部分）
-├─ NOTICE                      第三方组件与修改声明
-├─ COPYRIGHT.md                版权与来源说明
-└─ THIRD_PARTY_NOTICES.md      第三方许可证清单
+app/                 Android 宿主应用、前端资源、原生代码与测试
+embedded/            内置 Stellar 管理器/服务端/API/Provider/兼容层源码
+gradle/              Gradle Wrapper
+scripts/             构建与校验辅助脚本
+tools/               exec hook、root broker、原生守护源码
+LICENSES/            Apache-2.0 与 MPL-2.0 许可证全文
+build.gradle         根构建脚本
+settings.gradle      模块配置
 ```
 
----
+## 四、构建说明
 
-## 五、构建
+- JDK 21、Android SDK 37、NDK（工程配置版本 29.0.13113456）、Gradle 8.14 系列。
+- 本仓库不提供签名材料。需要生成可安装 Release 包时，请自行提供签名证书并配置本地签名环境。
+- 工程构建期会读取环境变量 `YOULONG_CERT_SHA256`（证书 SHA-256 指纹的 64 位十六进制）用于资源加密绑定；该值由构建者自己的签名证书生成，不随仓库分发。
+- 首次构建前请根据本机环境配置 Android SDK/NDK 路径；不要提交 `local.properties`、密钥库、密码、签名证书或构建产物。
 
-### 环境
+## 五、白名单与安全边界
 
-| 项目 | 版本 |
-|---|---|
-| JDK | 21 |
-| Gradle | 8.14 |
-| Android Gradle Plugin | 8.13.2 |
-| Kotlin | 2.2.0 |
-| minSdk | 24（Android 7.0） |
-| 编译 SDK | 37 |
+- 用户白名单为最高优先级：命中病毒库、命中内容特征或包含敏感关键词的白名单应用均不拦截、不强停、不弹窗。
+- 锁机样本周期处置为尽力防护：无特权/Root 时系统可能限制后台停止前台进程，应用会先尝试无障碍回桌面与本地后台清理，并在特权可用时执行 `am force-stop`。
+- 请仅在合法授权的设备与场景中使用本软件。
 
-### 命令
+## 六、开源许可
 
-```bash
-# Windows
-gradlew.bat :app:assembleRelease
-
-# Linux / macOS
-./gradlew :app:assembleRelease
-```
-
-构建产物：
-
-```text
-app/build/outputs/apk/release/
-```
-
-发布签名、签名口令和密钥文件不写入仓库，请使用自己的签名配置。
-
----
-
-## 六、权限与风险说明
-
-应用可能请求以下能力：
-
-- **无障碍服务**：识别前台窗口、接收音量键事件；部分厂商 ROM 会自动关闭无障碍服务；
-- **悬浮窗**：在锁机或风险应用界面上方显示救援层；
-- **使用情况访问**：辅助识别前台应用；
-- **读取应用列表**：读取已安装应用、风险权限和黑名单；
-- **通知权限**：显示守护状态与必要提示；
-- **内置特权服务**：以 shell 身份执行受控操作，能力较强。
-
-注意事项：
-
-1. 无障碍、悬浮窗、使用情况访问在不同厂商 ROM 上行为差异很大；
-2. 部分 ROM 会在重启、清理后台或安全检测后自动关闭无障碍；
-3. V91 起默认对应用预授权 Stellar / Shizuku，请只在可信设备上使用；
-4. 不要把本应用安装在不受你控制的设备上。
-
----
-
-## 七、许可证与第三方项目
-
-本项目**自有代码、界面与文档**采用 **Apache License 2.0**。
-
-内置特权框架来源：
-
-- **Stellar / Stellar-API**  
-  https://github.com/roro2239/Stellar  
-  Copyright (C) roro2239 / RoRo Studio  
-  修改部分采用 Mozilla Public License 2.0
-
-- **Shizuku / Shizuku-API**  
-  https://github.com/RikkaApps/Shizuku  
-  Copyright (C) RikkaApps  
-  Apache License 2.0
-
-本项目不是 Stellar 或 Shizuku 的官方产品，与上述作者/组织不存在隶属、合作、代理或背书关系。“Stellar”“Shizuku”等名称、标识、商标归各自权利人所有。
-
-完整许可证、修改文件说明与源码获取方式见：
-
-- `LICENSE`
-- `NOTICE`
-- `COPYRIGHT.md`
-- `THIRD_PARTY_NOTICES.md`
-- `LICENSES/`
-
----
-
-## 八、仓库分支说明
-
-远端仓库的 `main` 与当前 V91 本地历史没有共同祖先，因此没有强推覆盖 `main`。
-
-当前最新源码快照位于：
-
-```text
-分支：sync/v91
-标签：V91-clean
-```
-
-该分支是**干净源码快照**，已排除历史中的大体积调试产物（如 `classes_dex_dump.txt`），可直接阅读、构建和发起 PR。
-
----
-
-## 九、免责声明
-
-本项目用于个人设备的安全防护与应用风险治理研究。使用本软件即表示你理解：
-
-1. 特权操作、应用冻结、强制停止等能力存在误操作风险；
-2. 因 ROM 差异、系统限制、用户配置或第三方应用行为造成的后果，由使用者自行承担；
-3. 请勿将本软件用于未经授权的设备、他人设备或非法用途；
-4. 项目不提供任何形式的官方担保或线下支持。
-
----
-
-**Copyright (C) 2026 游龙**  
-自有代码适用 AGPL 3.0 ；第三方组件版权归各自作者所有。
+- 本项目自有代码、界面与文档：Apache License 2.0，见 `LICENSE` 与 `LICENSES/Apache-2.0.txt`。
+- Stellar 修改部分：Mozilla Public License 2.0，见 `LICENSES/MPL-2.0.txt`。
+- 经 Stellar 内含的 Shizuku / Shizuku-API：Apache License 2.0，版权归 RikkaApps。
+- 其他第三方组件：见 `THIRD_PARTY_NOTICES.md` 与 `NOTICE`。

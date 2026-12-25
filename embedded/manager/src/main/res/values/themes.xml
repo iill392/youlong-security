@@ -11,10 +11,15 @@
 
     <!-- 2026-11-01：管理器专用主题。名字必须全局唯一，
          否则会被宿主 app 模块同名的 AppTheme（带 DarkActionBar）覆盖。 -->
+    <!-- 2026-11-21（编译修复）：这里原来写 @color/colMain，但 colMain 只定义在
+         :app 的 res/values/colors.xml 里；:manager 是 library 模块，单独做
+         verifyReleaseResources 时解析不到该资源，干净构建必失败（之前一直被
+         Gradle 构建缓存挡着）。改用与 :app colMain 相同的字面色值，最终 APK
+         的配色不变，同时不再依赖跨模块资源解析。 -->
     <style name="StellarManagerTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">#F8FAFD</item>
-        <item name="android:colorPrimary">@color/colMain</item>
-        <item name="android:colorAccent">@color/colMain</item>
+        <item name="android:colorPrimary">#ff0a8dce</item>
+        <item name="android:colorAccent">#ff0a8dce</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>

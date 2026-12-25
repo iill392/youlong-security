@@ -181,6 +181,7 @@ class ProcessManager(
     private fun precheck(session: ShellSession, cmd: Array<String?>) {
         // 2026-10-30（用户需求）：游龙工具/自身不拦截、不审查。
         if (session.caller.isReviewExempt) return
+        // 2026-12-02：白名单只免询问，不再整段跳过；卸载/冻结/强停仍由 PolicyEngine 拦截。
         val decision = PolicyEngine.precheck(session.caller, cmd) ?: return
         if (decision.auditOnly) {
             session.markDecision("audit-block-precheck", decision)
@@ -257,12 +258,14 @@ class ProcessManager(
         // 管理器自身不受此限（与 PolicyEngine 的管理器豁免一致）。
         if (session.caller.isManager) return
         val commandWhitelisted = CommandWhitelist.contains(session.caller.packageName)
+        if (commandWhitelisted) return  // 指令白名单应用不审查脚本，不阻断不弹确认。
 
         // 1) 脚本/argv 里引用的文件：. /path、source /path、sh /path、
         //    sh -c '...'、$(cat /path)、cat /path | sh 等。
-        //    动态路径（$X、通配符）无法确认实际文件 → fail-closed。
-        val referenced = ScriptFileInspector.dangerousReferences(session.argvText(), dir)
-            ?: ScriptFileInspector.dangerousShellCommandReferences(cmd, dir)
+        //    动态路径（$X、通配符）无法确认实际文件 → fail-closed（白名单应用除外）。
+        val referenced = ScriptFileInspector.dangerousReferences(
+            session.argvText(), dir, commandWhitelisted
+        ) ?: ScriptFileInspector.dangerousShellCommandReferences(cmd, dir, commandWhitelisted)
         if (referenced != null) {
             val reason = "脚本引用的文件不安全：$referenced"
             val analysis = "应用会执行一个无法通过安全审计的 sh 文件（加密/二进制/含危险命令/动态路径），" +
@@ -274,9 +277,9 @@ class ProcessManager(
         //    sh 文件、sh -c 'sh 文件'、直接执行 .sh 等），逐个读内容审查。
         val files = ScriptFileInspector.filesForExecution(cmd, dir)
         for (file in files) {
-            when (val inspection = ScriptFileInspector.inspect(file)) {
+            when (val inspection = ScriptFileInspector.inspect(file, commandWhitelisted)) {
                 is ScriptFileInspector.Inspection.Blocked -> {
-                    // 白名单也不再询问这些危险文件，直接硬拦截。
+                    // 白名单应用这里只剩真 youlong / 文件不可读 / 超大，仍直接硬拦截。
                     blockScriptFile(
                         session,
                         inspection.reason,
@@ -288,7 +291,8 @@ class ProcessManager(
                     // 脚本内容里再引用别的文件（相对路径按脚本所在目录）
                     val nested = ScriptFileInspector.dangerousReferences(
                         inspection.content,
-                        file.parent
+                        file.parent,
+                        commandWhitelisted
                     )
                     if (nested != null) {
                         val reason = "脚本引用的文件不安全：$nested"

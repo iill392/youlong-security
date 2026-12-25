@@ -51,14 +51,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import roro.stellar.Stellar
+import roro.stellar.manager.StellarSettings
 import roro.stellar.manager.R
 import roro.stellar.manager.compat.BuildUtils.atLeast30
 import roro.stellar.manager.compat.ClipboardUtils
 import roro.stellar.manager.startup.command.Starter
+import roro.stellar.manager.startup.worker.AdbStartWorker
 import roro.stellar.manager.ui.components.BrandLargeTopAppBar
 import roro.stellar.manager.ui.components.StellarDialog
 import roro.stellar.manager.ui.navigation.components.createTopAppBarScrollBehavior
@@ -111,6 +116,23 @@ fun HomeScreen(
         topBar = {
             BrandLargeTopAppBar(
                 title = "内置特权",
+                // ROUND76（用户定稿）：标题「内置特权」后加 ProMax，Pro 蓝色、max 红色。
+                titleContent = {
+                    Text(
+                        text = buildAnnotatedString {
+                            append("内置特权")
+                            withStyle(SpanStyle(color = Color(0xFF007AFF), fontWeight = FontWeight.Bold)) {
+                                append("Pro")
+                            }
+                            withStyle(SpanStyle(color = Color(0xFFD32F2F), fontWeight = FontWeight.Bold)) {
+                                append("max")
+                            }
+                        },
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1
+                    )
+                },
                 scrollBehavior = scrollBehavior
             )
         }
@@ -217,8 +239,18 @@ fun HomeScreen(
             confirmText = stringResource(R.string.stop),
             dismissText = stringResource(R.string.restart),
             onConfirm = {
-                if (Stellar.pingBinder()) {
-                    try { Stellar.exit() } catch (_: Throwable) {}
+                // 先落盘停止意图，堵住“Binder 已退、标记尚未写”的自动恢复竞态。
+                StellarSettings.markUserStopped(context)
+                AdbStartWorker.cancel(context)
+                try {
+                    context.startService(
+                        android.content.Intent()
+                            .setClassName(context.packageName, "com.youlong.hd.PhoenixProbeService")
+                            .setAction("com.youlong.hd.STOP_PROBE")
+                            .putExtra("ui_stop_token", roro.stellar.manager.UiStopToken.get())
+                    )
+                } catch (t: Throwable) {
+                    android.util.Log.w("HomeScreen", "停止假 ADB 服务失败", t)
                 }
                 showPowerDialog = false
             },

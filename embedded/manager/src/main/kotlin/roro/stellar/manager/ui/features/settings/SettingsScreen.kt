@@ -113,7 +113,6 @@ import roro.stellar.manager.startup.boot.BootScriptManager
 import roro.stellar.manager.ui.components.IconContainer
 import roro.stellar.manager.ui.components.LocalScreenConfig
 import roro.stellar.manager.authorization.CommandWhitelistActivity
-import roro.stellar.manager.authorization.AdbGuardActivity
 import roro.stellar.manager.ui.components.SettingsClickableCard
 import roro.stellar.manager.ui.components.SettingsExpandableCard
 import roro.stellar.manager.ui.components.SettingsInnerSwitchRow
@@ -325,20 +324,6 @@ fun SettingsScreen(
                     onClick = {
                         context.startActivity(
                             Intent(context, CommandWhitelistActivity::class.java)
-                        )
-                    }
-                )
-            }
-
-            // 2026-11-01（用户需求）：ADB 防护入口不再展示，底层功能保留不动。
-            if (false) item(span = { GridItemSpan(gridColumns) }) {
-                SettingsClickableCard(
-                    icon = Icons.Default.Security,
-                    title = "ADB 防护",
-                    subtitle = "关闭无线调试/TCP ADB，阻止第三方 App 绕过内置特权；内置特权断开时自动暂停，支持维护模式",
-                    onClick = {
-                        context.startActivity(
-                            Intent(context, AdbGuardActivity::class.java)
                         )
                     }
                 )

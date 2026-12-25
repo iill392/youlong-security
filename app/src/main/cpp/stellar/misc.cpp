@@ -146,6 +146,8 @@ char *trim(char *str) {
     endp = str + len;
 
     while (isspace((unsigned char) *frontp)) { ++frontp; }
+    // 全空白：直接清空，否则下面 *(endp+1) 会写到缓冲区末尾之外。
+    if (*frontp == '\0') { *str = '\0'; return str; }
     if (endp != frontp) {
         while (isspace((unsigned char) *(--endp)) && endp != frontp) {}
     }

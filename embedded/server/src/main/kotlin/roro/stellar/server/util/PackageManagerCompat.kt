@@ -31,11 +31,19 @@ object PackageManagerCompat {
      * 之后 Binder 线程只会读取已初始化的值。
      */
     fun preload() {
+        // 2026-12-06：MIUI 上 ActivityThread.systemMain() 会因
+        // /data/system/theme_config/theme_compatibility.xml 不存在直接抛异常，
+        // 不能让它阻断 ServerBootstrap 启动。
+        // 2026-12-12：但也不能“只打日志不初始化”——之前就是这么写的，结果第一个
+        // newProcess 在 Binder 线程触发懒加载，抛
+        // “Can't create handler inside thread ... Looper.prepare()”，
+        // 应用名称解析每次都失败（名称库黑名单失效）并刷堆栈。
+        // 现在在服务端主线程（已 prepareMainLooper）真正初始化一次，失败再按需重试。
         try {
             systemPackageManager
             LOGGER.i("systemPackageManager 预加载完成")
         } catch (t: Throwable) {
-            LOGGER.w(t, "systemPackageManager 预加载失败")
+            LOGGER.w(t, "systemPackageManager 预加载失败（后续按需重试）")
         }
     }
 
@@ -135,10 +143,6 @@ object PackageManagerCompat {
         packageManagerService?.javaClass?.methods?.firstOrNull { method ->
             method.name == name && parameterCounts.contains(method.parameterTypes.size)
         }?.let { return packageManagerService!! to it }
-
-        systemPackageManager.javaClass.methods.firstOrNull { method ->
-            method.name == name && parameterCounts.contains(method.parameterTypes.size)
-        }?.let { return systemPackageManager to it }
 
         return null
     }

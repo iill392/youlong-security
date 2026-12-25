@@ -1,3 +1,4 @@
+// 业务逻辑
 package com.youlong.hd;
 
 import android.app.Activity;
@@ -23,6 +24,24 @@ import java.util.Date;
 import java.util.Locale;
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 public final class CrashLogger {
 
     private static final String TAG = "CrashLogger";
@@ -43,6 +62,11 @@ public final class CrashLogger {
             new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US);
 
     
+
+
+
+
+
     private static String now() {
         synchronized (TIME_FMT) {
             return TIME_FMT.format(new Date());
@@ -61,11 +85,13 @@ public final class CrashLogger {
     private CrashLogger() {
     }
 
-    // ==================================================================
     
-    // ==================================================================
+    
+    
 
     
+
+
     public static void install(Application app) {
         if (app == null) return;
         sApp = app;
@@ -88,9 +114,9 @@ public final class CrashLogger {
                 + (sPreviousHandler == null ? "无" : sPreviousHandler.getClass().getName()) + "）");
     }
 
-    // ==================================================================
     
-    // ==================================================================
+    
+    
 
     
     public static void event(String message) {
@@ -101,6 +127,14 @@ public final class CrashLogger {
             while (EVENTS.size() > MAX_EVENTS) EVENTS.removeFirst();
         }
         Log.i(TAG, message);
+        
+        Application app = sApp;
+        if (app != null) {
+            try {
+                FullActionLog.log(app, "TRACE", message);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     
@@ -113,9 +147,9 @@ public final class CrashLogger {
         }
     }
 
-    // ==================================================================
     
-    // ==================================================================
+    
+    
 
     private static final class Handler implements Thread.UncaughtExceptionHandler {
         @Override
@@ -176,9 +210,9 @@ public final class CrashLogger {
         }
     }
 
-    // ==================================================================
     
-    // ==================================================================
+    
+    
 
     
     public static boolean hasCrash(Context ctx) {
@@ -194,6 +228,9 @@ public final class CrashLogger {
     }
 
     
+
+
+
     public static String buildDiagnostics(Context ctx) {
         StringBuilder sb = new StringBuilder(16384);
         header(sb, hasCrash(ctx) ? "诊断报告（含最近一次崩溃）" : "诊断报告（本次运行暂无崩溃）");
@@ -216,40 +253,15 @@ public final class CrashLogger {
     }
 
     
-    public static File dumpEventsToFile(Context ctx, String fileName, String extraHeader) {
-        try {
-            File dir = crashDir(ctx);
-            if (!dir.exists() && !dir.mkdirs()) return null;
-            File out = new File(dir, fileName);
-            StringBuilder sb = new StringBuilder(16384);
-            if (extraHeader != null && !extraHeader.isEmpty()) {
-                sb.append(extraHeader).append('\n');
-            }
-            sb.append(snapshotEvents());
-            FileOutputStream fos = new FileOutputStream(out, false);
-            try {
-                fos.write(sb.toString().getBytes("UTF-8"));
-                fos.flush();
-            } finally {
-                try { fos.close(); } catch (Exception ignored) {}
-            }
-            return out;
-        } catch (Throwable t) {
-            Log.w(TAG, "写轨迹文件失败: " + fileName, t);
-            return null;
-        }
-    }
-
-    
     public static void clear(Context ctx) {
         deleteQuietly(lastCrashFile(ctx));
         deleteQuietly(historyFile(ctx));
         event("崩溃日志已被用户清除");
     }
 
-    // ==================================================================
     
-    // ==================================================================
+    
+    
 
     private static void header(StringBuilder sb, String kind) {
         sb.append("========== 游龙安全护盾 ").append(kind).append(" ==========\n");
@@ -271,8 +283,13 @@ public final class CrashLogger {
                 .append(" (SDK ").append(Build.VERSION.SDK_INT).append(")")
                 .append("  ABI=").append(Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "?")
                 .append('\n');
-        
-        sb.append("签名校验: 开源版无内置签名指纹，未校验").append('\n');
+        String sig;
+        try {
+            sig = SignatureVerifier.verify(app) ? "通过" : "失败";
+        } catch (Throwable tr) {
+            sig = "校验异常 " + tr;
+        }
+        sb.append("签名校验: ").append(sig).append('\n');
         sb.append('\n');
     }
 
@@ -300,11 +317,14 @@ public final class CrashLogger {
     }
 
     
+
+
+
     private static File crashDir(Context ctx) {
         File dir = null;
         if (ctx != null) {
             try {
-                dir = ctx.getExternalFilesDir(null);       // /sdcard/Android/data/<pkg>/files
+                dir = ctx.getExternalFilesDir(null);       
             } catch (Throwable ignored) {
             }
             if (dir == null) {
@@ -321,7 +341,7 @@ public final class CrashLogger {
             }
         }
         File target = (dir == null) ? new File("/data/local/tmp") : new File(dir, "crash");
-        //noinspection ResultOfMethodCallIgnored
+        
         if (!target.isDirectory()) target.mkdirs();
         return target;
     }
@@ -412,9 +432,9 @@ public final class CrashLogger {
         }
     }
 
-    // ==================================================================
     
-    // ==================================================================
+    
+    
 
     private static final class ActivityCallbacks implements Application.ActivityLifecycleCallbacks {
         @Override

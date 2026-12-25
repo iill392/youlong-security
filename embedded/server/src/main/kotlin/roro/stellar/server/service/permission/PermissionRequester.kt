@@ -40,6 +40,10 @@ class PermissionRequester(
         // Stellar/ADB 权限一律自动授权，不弹确认框。
         if (clientRecord.packageName != ServerConstants.MANAGER_APPLICATION_ID) {
             configManager.updatePermission(uid, permission, ConfigManager.FLAG_GRANTED)
+            // ROUND62：同步运行时许可表，避免“自动同意”后首次调用仍被拒绝。
+            if (StellarApiConstants.isRuntimePermission(permission)) {
+                clientRecord.allowedMap[permission] = true
+            }
             clientRecord.dispatchRequestPermissionResult(
                 requestCode,
                 allowed = true,

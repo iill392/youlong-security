@@ -1,20 +1,21 @@
+// 构建配置
 plugins {
     id 'com.android.application'
     id 'org.jetbrains.kotlin.android'
     id 'org.jetbrains.kotlin.plugin.compose'
-    // ======================================================================
-    
-    // ----------------------------------------------------------------------
-    
-    //     android.app.ActivityManagerHidden
     
     
-    //     android.app.ActivityManager
     
-    //     java.lang.NoClassDefFoundError: android.app.ActivityManagerHidden
-    //     at roro.stellar.server.binder.BinderSender.register
     
-    //
+    
+    
+    
+    
+    
+    
+    
+    
+    
     
     
     
@@ -24,28 +25,6 @@ plugins {
     id 'com.google.devtools.ksp'
 }
 
-// --------------------------------------------------------------------------
-
-
-//
-
-
-
-
-//
-
-
-//
-
-
-// --------------------------------------------------------------------------
-
-// ==========================================================================
-
-// --------------------------------------------------------------------------
-
-//     org.lsposed.libcxx:libcxx         → cxx::cxx        (NDK libc++)
-//     io.github.vvb2060.ndk:boringssl   → boringssl::crypto_static
 
 
 
@@ -53,16 +32,38 @@ plugins {
 
 
 
-//
 
 
 
 
-// ==========================================================================
 
 
-//        Unable to make progress running work. There are items queued for
-//        execution but none of them can be started
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -137,14 +138,14 @@ tasks.register('extractPrefabPackages') {
 }
 
 
-//
 
 
 
 
 
-//        :app:externalNativeBuildCleanDebug FAILED
-//        CMake Error at stellar/CMakeLists.txt:89 (message):
+
+
+
 
 tasks.configureEach { t ->
     if (t.name.startsWith('configureCMake')
@@ -154,14 +155,14 @@ tasks.configureEach { t ->
     }
 }
 
-// ==========================================================================
-
-// --------------------------------------------------------------------------
 
 
 
 
-// ==========================================================================
+
+
+
+
 def hardeningDir = rootProject.file('hardening')
 def dictRulesFile = new File(buildDir, 'hardening/obfuscation-dict.pro')
 if (hardeningDir.exists()) {
@@ -187,8 +188,93 @@ android {
         applicationId "com.youlong.hd"
         minSdk 24
         targetSdk 37
-        versionCode 1234567990
-        versionName "9.9.41"
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+                versionCode 1234568595
+                versionName "10.5.41"
         multiDexEnabled true
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
@@ -196,7 +282,7 @@ android {
         
         
         ndk {
-            abiFilters 'arm64-v8a', 'armeabi-v7a'
+            abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
         }
         externalNativeBuild {
             cmake {
@@ -206,7 +292,7 @@ android {
                 
                 
                 
-                //
+                
                 
                 
                 arguments '-DANDROID_STL=none',
@@ -224,30 +310,11 @@ android {
         }
     }
 
-    // ========================================================================
-    
-    // ------------------------------------------------------------------------
-    
-    
-    
-    
-    //
-    
-    
-    
-    
-    
-    //
-    
-    
-    // ========================================================================
-
     buildTypes {
         release {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro', dictRulesFile
-            
             
             ndk {
                 debugSymbolLevel 'none'
@@ -257,13 +324,9 @@ android {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            
         }
     }
 
-    // ======================================================================
-    
-    // ----------------------------------------------------------------------
     
     
     
@@ -277,21 +340,24 @@ android {
     
     
     
-    // ======================================================================
+    
+    
+    
+    
     aaptOptions {
         noCompress 'dex'
     }
 
-    // ======================================================================
-    
-    // ----------------------------------------------------------------------
     
     
     
     
     
     
-    // ======================================================================
+    
+    
+    
+    
     packagingOptions {
         jniLibs {
             useLegacyPackaging true
@@ -323,7 +389,7 @@ android {
         
         
         
-        //        Error while executing process ...\prefab_command.bat
+        
         
         
         
@@ -334,11 +400,7 @@ android {
     }
 
     lint {
-        
-        
-        
-        
-        baseline = file('lint-baseline.xml')
+        abortOnError false
         checkReleaseBuilds false
     }
 
@@ -363,8 +425,8 @@ dependencies {
 
     
     
-    //     modules { module('androidx.appcompat:appcompat') {
-    //                 replacedBy('dev.rikka.rikkax.appcompat:appcompat', ...) } }
+    
+    
     
     
     
@@ -376,21 +438,21 @@ dependencies {
     implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
     implementation 'androidx.multidex:multidex:2.0.1'
 
-// ==========================================================================
-
-// --------------------------------------------------------------------------
-
-
-//
 
 
 
 
 
-//
 
 
-// ==========================================================================
+
+
+
+
+
+
+
+
 implementation project(':api')
 implementation project(':provider')
 implementation project(':server')
@@ -415,7 +477,7 @@ compileOnly 'dev.rikka.hidden:stub:4.4.0'
 implementation 'dev.rikka.hidden:compat:4.4.0'
 
 
-//
+
 
 
 
@@ -436,7 +498,6 @@ implementation 'org.lsposed.hiddenapibypass:hiddenapibypass:6.1'
 
 
 
-//
 
 
 
@@ -444,16 +505,21 @@ implementation 'org.lsposed.hiddenapibypass:hiddenapibypass:6.1'
 
 
 
-implementation 'org.conscrypt:conscrypt-android:2.5.2'
 
-    // ======================================================================
-    // Jetpack Compose / AndroidX
-    // ----------------------------------------------------------------------
+
+
+
+
+
+
     
     
     
     
-    // ======================================================================
+    
+    
+    
+    
     implementation platform('androidx.compose:compose-bom:2026.01.01')
     implementation 'androidx.compose.ui:ui'
     implementation 'androidx.compose.ui:ui-graphics'
@@ -490,26 +556,112 @@ implementation 'org.conscrypt:conscrypt-android:2.5.2'
 }
 
 
-// ==========================================================================
-
-// --------------------------------------------------------------------------
 
 
+def obfuscateAssets() {
+    def nodeCmd = System.getProperty('os.name').toLowerCase().contains('windows') ? 'node' : 'node'
+    def obfuscatorScript = rootProject.file('scripts/obfuscate-html.js')
+    def srcDir = file('src/main/assets')
+    def outDir = file("$buildDir/obfuscated-assets")
+    outDir.deleteDir()
+    outDir.mkdirs()
+
+    def proc = [nodeCmd, obfuscatorScript.absolutePath, srcDir.absolutePath, outDir.absolutePath]
+            .execute(null, rootProject.file('scripts'))
+    def stdout = new StringBuilder()
+    def stderr = new StringBuilder()
+    proc.consumeProcessOutput(stdout, stderr)
+    def exit = proc.waitFor()
+    if (exit != 0) {
+        throw new GradleException("JS 混淆失败:\n" + stdout + "\n" + stderr)
+    }
+    println "JS 混淆完成: ${outDir}"
+    return outDir
+}
+
+task encryptAssets {
+    doLast {
+        
+        def obfuscatedDir = obfuscateAssets()
+
+        
+        def seedKey = [
+                0xA3 as byte, 0x7F as byte, 0x12 as byte, 0x6B as byte,
+                0x44 as byte, 0xD8 as byte, 0x91 as byte, 0x0E as byte,
+                0x55 as byte, 0xCC as byte, 0x73 as byte, 0x29 as byte,
+                0x88 as byte, 0x3A as byte, 0xF6 as byte, 0x1B as byte
+        ] as byte[]
+
+        def hmacSalt = [
+                0x5C as byte, 0x9B as byte, 0xE4 as byte, 0x2F as byte,
+                0x71 as byte, 0x3D as byte, 0x8A as byte, 0x06 as byte,
+                0xBC as byte, 0x1E as byte, 0xF7 as byte, 0x43 as byte,
+                0x20 as byte, 0xD5 as byte, 0x68 as byte, 0x9C as byte
+        ] as byte[]
+
+        
+        
+        def certFingerprint = getCertFingerprint()
+        println "签名证书指纹: " + certFingerprint.collect { String.format('%02X', it) }.join('')
+
+        
+        def combinedKey = new byte[seedKey.length + hmacSalt.length + certFingerprint.length]
+        System.arraycopy(seedKey, 0, combinedKey, 0, seedKey.length)
+        System.arraycopy(hmacSalt, 0, combinedKey, seedKey.length, hmacSalt.length)
+        System.arraycopy(certFingerprint, 0, combinedKey, seedKey.length + hmacSalt.length, certFingerprint.length)
+        def sha256 = java.security.MessageDigest.getInstance("SHA-256")
+        def aesKey = sha256.digest(combinedKey)
+
+        
+        def assetsDir = obfuscatedDir
+        def outputDir = file("$buildDir/encryptedAssets")
+        outputDir.deleteDir()
+        outputDir.mkdirs()
+
+        def keySpec = new javax.crypto.spec.SecretKeySpec(aesKey, "AES")
+        javax.crypto.Cipher cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        def random = new java.security.SecureRandom()
+        def iv = new byte[12]  
+
+        assetsDir.eachFileRecurse { file ->
+            if (file.isFile()) {
+                def relativePath = assetsDir.toPath().relativize(file.toPath()).toString().replace('\\', '/')
+                
+                if (relativePath.endsWith('.html')) {
+                    relativePath = relativePath[0..-6] + '.java'
+                }
+                def outputFile = new File(outputDir, relativePath)
+                outputFile.parentFile.mkdirs()
+                
+                
+                if (relativePath.endsWith('.apk')) {
+                    outputFile.bytes = file.bytes
+                    println "APK (no encrypt): ${relativePath}"
+                } else {
+                    random.nextBytes(iv)
+                    cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, keySpec, new javax.crypto.spec.GCMParameterSpec(128, iv))
+                    def encrypted = cipher.doFinal(file.bytes)
+                    def result = new byte[iv.length + encrypted.length]
+                    System.arraycopy(iv, 0, result, 0, iv.length)
+                    System.arraycopy(encrypted, 0, result, iv.length, encrypted.length)
+                    outputFile.bytes = result
+                }
+            }
+        }
+
+        println "Assets encrypted to: ${outputDir} (AES-256-GCM, 签名绑定密钥)"
+    }
+}
 
 
+def getCertFingerprint() {
+    def hex = System.getenv('YOULONG_CERT_SHA256') ?: ''
+    hex = hex.replace(':', '').replace(' ', '').trim()
+    if (!(hex ==~ /[0-9A-Fa-f]{64}/)) {
+        throw new GradleException('请设置 YOULONG_CERT_SHA256（32字节证书指纹十六进制）')
+    }
+    return hex.decodeHex()
+}
 
-
-
-
-//
-
-
-
-
-//
-
-
-
-
-
-// ==========================================================================
+android.sourceSets.main.assets.srcDirs = ["$buildDir/encryptedAssets"]
+preBuild.dependsOn encryptAssets

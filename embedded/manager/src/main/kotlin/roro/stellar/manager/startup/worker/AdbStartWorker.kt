@@ -38,6 +38,7 @@ import roro.stellar.manager.AppConstants
 import roro.stellar.manager.R
 import roro.stellar.manager.StellarSettings
 import roro.stellar.manager.adb.AdbMdns
+import roro.stellar.manager.diagnostics.FullDiagnostics
 import roro.stellar.manager.startup.notification.BootStartNotifications
 import roro.stellar.manager.util.EnvironmentUtils
 import java.util.concurrent.TimeoutException
@@ -50,13 +51,25 @@ class AdbStartWorker(
 
     companion object {
         private const val TAG = AppConstants.TAG
-        private const val UNIQUE_WORK_NAME = "stellar_adb_boot_start"
         private const val KEY_MODE = "mode"
         private const val MODE_START_STELLAR = "start_stellar"
+        private const val MODE_RESTART_STELLAR = "restart_stellar"
         private const val MODE_PREPARE_TCPIP = "prepare_tcpip"
+        // 2026-12-07（用户反馈：重启后 Binder 一直超时、只能手动断开无线调试再配对）：
+        // 后台自动拉起原来是无上限 Result.retry()，会一直“服务启动超时，重试中…”。
+        // 现在限制次数，并在重试过程中自动“关-开无线调试”（等价用户手动操作），
+        // 用完后发一条可点击的通知，引导用户重新配对。
+        private const val PREFS_BOOT = "stellar_boot_start"
+        private const val KEY_ATTEMPTS = "adb_boot_attempts"
+        private const val MAX_AUTO_ATTEMPTS = 5
 
         fun enqueue(context: Context) {
             enqueue(context, MODE_START_STELLAR)
+        }
+
+        /** 2026-11-30：看门狗专用，强制 --restart，处理“进程在但 Binder 死”的僵尸服务端。 */
+        fun enqueueRestart(context: Context) {
+            enqueue(context, MODE_RESTART_STELLAR)
         }
 
         fun enqueuePrepareTcpip(context: Context) {
@@ -64,20 +77,33 @@ class AdbStartWorker(
         }
 
         private fun enqueue(context: Context, mode: String) {
+            // 全新的启动（开机/用户点重试）重置计数；看门狗的重启请求沿用累计次数，
+            // 避免 3 次看门狗重启 × 无限 WorkManager 重试造成永久循环。
+            if (mode != MODE_RESTART_STELLAR) {
+                context.getSharedPreferences(PREFS_BOOT, Context.MODE_PRIVATE)
+                    .edit().remove(KEY_ATTEMPTS).apply()
+            }
             val constraintsBuilder = Constraints.Builder()
             if (EnvironmentUtils.getAdbTcpPort() <= 0) {
                 constraintsBuilder.setRequiredNetworkType(NetworkType.UNMETERED)
             }
             val constraints = constraintsBuilder.build()
 
+            val restartMode = mode == MODE_RESTART_STELLAR
+            if (LaunchRecoveryPolicy.shouldCancelOtherQueue(restartMode)) {
+                // 强制恢复必须能抢占仍在等网络/退避的普通任务。
+                WorkManager.getInstance(context).cancelUniqueWork(
+                    LaunchRecoveryPolicy.workName(restartMode = false)
+                )
+            }
             val request = OneTimeWorkRequestBuilder<AdbStartWorker>()
                 .setConstraints(constraints)
                 .setInputData(workDataOf(KEY_MODE to mode))
                 .build()
 
             WorkManager.getInstance(context).enqueueUniqueWork(
-                UNIQUE_WORK_NAME,
-                ExistingWorkPolicy.REPLACE,
+                LaunchRecoveryPolicy.workName(restartMode),
+                ExistingWorkPolicy.KEEP,
                 request
             )
 
@@ -88,7 +114,8 @@ class AdbStartWorker(
         }
 
         fun cancel(context: Context) {
-            WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_WORK_NAME)
+            WorkManager.getInstance(context).cancelUniqueWork(LaunchRecoveryPolicy.workName(false))
+            WorkManager.getInstance(context).cancelUniqueWork(LaunchRecoveryPolicy.workName(true))
             BootStartNotifications.dismiss(context)
         }
     }
@@ -97,6 +124,12 @@ class AdbStartWorker(
     override suspend fun doWork(): Result {
         try {
             val mode = inputData.getString(KEY_MODE) ?: MODE_START_STELLAR
+            // 自动恢复/开机拉起没有用户意图，不能覆盖用户主动停止。
+            if (StellarSettings.isUserStopped(applicationContext)) {
+                Log.i(TAG, "用户已主动停止内置特权，跳过后台自动启动")
+                BootStartNotifications.dismiss(applicationContext)
+                return Result.failure()
+            }
             setForeground(createForegroundInfo(
                 applicationContext.getString(
                     if (mode == MODE_PREPARE_TCPIP) {
@@ -107,8 +140,10 @@ class AdbStartWorker(
                 )
             ))
 
-            if (mode == MODE_START_STELLAR && Stellar.pingBinder()) {
+            val restartMode = mode == MODE_RESTART_STELLAR
+            if (LaunchRecoveryPolicy.shouldSkipWorker(restartMode, Stellar.pingBinder())) {
                 Log.i(TAG, "Stellar 已在运行，无需重启")
+                clearAttempts()
                 BootStartNotifications.dismiss(applicationContext)
                 return Result.success()
             }
@@ -119,6 +154,11 @@ class AdbStartWorker(
 
             val port = EnvironmentUtils.getAdbTcpPort().takeIf { it > 0 } ?: waitForAdbPort(cr)
 
+            if (StellarSettings.isUserStopped(applicationContext)) {
+                Log.i(TAG, "等待端口期间用户已停止内置特权，取消本次自动启动")
+                BootStartNotifications.dismiss(applicationContext)
+                return Result.failure()
+            }
             setForeground(createForegroundInfo(
                 applicationContext.getString(
                     if (mode == MODE_PREPARE_TCPIP) {
@@ -149,12 +189,18 @@ class AdbStartWorker(
                     )
                 }
 
-                Settings.Global.putInt(cr, "adb_wifi_enabled", 0)
+                // 2026-11-28：不再把系统无线调试开关写成 0（会破坏其它 ADB 工具的端口检测）。
+                clearAttempts()
                 BootStartNotifications.dismiss(applicationContext)
                 return Result.success()
             }
 
-            val started = AdbStarter.startAdb("127.0.0.1", port)
+            if (StellarSettings.isUserStopped(applicationContext)) {
+                Log.i(TAG, "即将执行ADB启动前用户已停止内置特权，取消自动恢复")
+                BootStartNotifications.dismiss(applicationContext)
+                return Result.failure()
+            }
+            val started = AdbStarter.startAdb("127.0.0.1", port, forceRestart = restartMode)
             if (!started) {
                 Log.w(TAG, "ADB 连接失败")
                 return retryWithNotification(
@@ -165,7 +211,8 @@ class AdbStartWorker(
             if (AdbStarter.waitForBinder()) {
                 Log.i(TAG, "Stellar 服务已通过 ADB 在开机时成功启动")
                 StellarSettings.setLastLaunchMethod(StellarSettings.LaunchMethod.ADB)
-                Settings.Global.putInt(cr, "adb_wifi_enabled", 0)
+                // 2026-11-28：不再关闭无线调试开关。
+                clearAttempts()
                 BootStartNotifications.dismiss(applicationContext)
                 return Result.success()
             }
@@ -261,7 +308,10 @@ class AdbStartWorker(
                         if (intent.action == Intent.ACTION_USER_PRESENT) {
                             context.unregisterReceiver(this)
                             unlockReceiver = null
-                            Settings.Global.putInt(cr, "adb_wifi_enabled", 1)
+                            try { Settings.Global.putInt(cr, "adb_wifi_enabled", 1) } catch (_: Throwable) {}
+                            // 2026-11-28：不能只依赖 settings 值变化触发 observer（值本来就是 1 时不会回调），
+                            // 解锁后直接重新开始发现并重新计时，避免永久挂死。
+                            startDiscoveryWithTimeout()
                         }
                     }
                 }
@@ -269,7 +319,12 @@ class AdbStartWorker(
             } else {
                 awaitingAuth = true
             }
+            // 2026-11-28：等待授权/解锁也必须有兜底超时，否则 callbackFlow 永不结束。
             timeoutJob?.cancel()
+            timeoutJob = launch {
+                delay(60_000L.milliseconds)
+                close(TimeoutException("等待无线调试授权超时"))
+            }
             adbMdns.stop()
         }
 
@@ -306,9 +361,45 @@ class AdbStartWorker(
         )
     }
 
-    private fun retryWithNotification(message: String): Result {
+    /**
+     * 失败重试：限制次数 + 自动“关-开无线调试”（等价用户手动断开再配对），
+     * 用完后不再无限重试，改为发一条可点击的“请重新配对”通知。
+     */
+    private suspend fun retryWithNotification(message: String): Result {
+        val prefs = applicationContext.getSharedPreferences(PREFS_BOOT, Context.MODE_PRIVATE)
+        val attempts = prefs.getInt(KEY_ATTEMPTS, 0) + 1
+        prefs.edit().putInt(KEY_ATTEMPTS, attempts).apply()
         BootStartNotifications.showNotification(applicationContext, message)
+
+        if (attempts >= MAX_AUTO_ATTEMPTS) {
+            Log.w(TAG, "后台自动拉起已尝试 $attempts 次仍未成功，停止重试并提示重新配对")
+            prefs.edit().remove(KEY_ATTEMPTS).apply()
+            BootStartNotifications.showRepairNotification(applicationContext)
+            FullDiagnostics.log("BOOT",
+                "内置特权自动拉起 $attempts 次失败，已提示用户重新配对无线调试")
+            return Result.failure()
+        }
+
+        // 第 2 次起自动关-开无线调试：与用户手动“断开无线调试再重新配对”等价，
+        // 可刷新端口与 mDNS 广播，解决重启后端口/授权失效导致的 Binder 超时。
+        if (attempts >= 2) {
+            try {
+                val cr = applicationContext.contentResolver
+                Settings.Global.putInt(cr, "adb_wifi_enabled", 0)
+                delay(1200.milliseconds)
+                Settings.Global.putInt(cr, "adb_wifi_enabled", 1)
+                delay(1500.milliseconds)
+                Log.i(TAG, "已自动重启无线调试（attempt=$attempts）")
+            } catch (t: Throwable) {
+                Log.w(TAG, "自动重启无线调试失败", t)
+            }
+        }
         return Result.retry()
+    }
+
+    private fun clearAttempts() {
+        applicationContext.getSharedPreferences(PREFS_BOOT, Context.MODE_PRIVATE)
+            .edit().remove(KEY_ATTEMPTS).apply()
     }
 
     private fun createForegroundInfo(message: String): ForegroundInfo {

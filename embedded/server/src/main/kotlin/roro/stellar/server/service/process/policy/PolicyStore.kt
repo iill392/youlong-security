@@ -83,14 +83,18 @@ object PolicyStore {
         return try {
             PolicyConfig.ensureDir()
             val target = File(PolicyConfig.DIR, name)
-            val tmp = File(PolicyConfig.DIR, "$name.tmp")
+            // 2026-12-11：临时文件名必须唯一。之前固定用 `$name.tmp`，与服务端启动时
+            // CommandWhitelist.cleanupLegacySystemPackages 的同名 tmp 撞车：一方 rename 走，
+            // 另一方的 renameTo 失败、copyTo 抛 NoSuchFileException，白名单同步就丢了。
+            val stamp = "${System.nanoTime()}-${Thread.currentThread().id}"
+            val tmp = File(PolicyConfig.DIR, "$name.$stamp.tmp")
 
             tmp.writeText(content)
             PolicyConfig.chmod(tmp, "0644")
 
             if (!tmp.renameTo(target)) {
-                // rename 失败（极少数文件系统/目标存在时）退化为覆盖写；仍在同一目录
-                tmp.copyTo(target, overwrite = true)
+                // rename 失败（极少数文件系统/目标存在时）退化为直接覆盖写；仍在同一目录。
+                target.writeText(content)
                 tmp.delete()
                 PolicyConfig.chmod(target, "0644")
             }

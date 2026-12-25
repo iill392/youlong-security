@@ -21,6 +21,7 @@
 package roro.stellar.manager.authorization
 
 import android.os.Bundle
+import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -107,10 +108,44 @@ class CommandGuardActivity : ComponentActivity() {
 
         /** 兼容服务端"确认超时"的时长：即使用户不理会，也不无限占用服务端线程。 */
         private const val AUTO_DISMISS_MS = 30_000L
+
+        /**
+         * 2026-11-08（用户要求）：锁屏时 block 告示要留久一点——
+         * 用户锁屏放下手机、九十秒后才解锁，30 秒早就自己关了。
+         */
+        private const val BLOCK_LOCKED_DISMISS_MS = 90_000L
+
+        private fun isConfirmLike(kind: String) = kind == "confirm" || kind == KIND_POLICY
     }
 
     private var replyId: Long = -1
     private var replied = false
+    private var phoenixReplyPath: String = ""
+    /** kind=block：只告知、不征询，没有任何答复方，不要去写应答文件。 */
+    private var noticeOnly = false
+    /** 服务端下发的回执 token；写答复时必须拼在正文后面（服务端会校验）。 */
+    private var replyToken: String = ""
+
+    // ------------------------------------------------------------------
+    // 2026-11-08（喵喵喵~）：跨通道去重。
+    // Stellar 那条（服务端同步等回执）和 hook 那条（App 侧决策）**最终都是拉起本界面**，
+    // 所以去重状态放在这里，两条链路自然共用一份：同一「应用 + 动作前缀」60 秒内
+    // 直接复用上次答案、不弹界面。
+    // ------------------------------------------------------------------
+    private val dedupePrefs by lazy { getSharedPreferences("guard_dedupe", MODE_PRIVATE) }
+    private var dedupePkg: String? = null
+    private var dedupeVerb: String = ""
+    /** 自动复用答案时不回写去重记录（避免延长窗口）。 */
+    private var dedupeRecordEnabled = true
+
+    /** 服务端预创建了 `<id>.shown`（0666）；这里写 1 表示界面真的出现了。 */
+    private fun markUiShown(id: Long) {
+        try {
+            val f = java.io.File("/data/local/tmp/stellar_guard/$id.shown")
+            if (f.isFile) f.writeText("1")
+        } catch (_: Throwable) {
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -118,14 +153,29 @@ class CommandGuardActivity : ComponentActivity() {
         val id = intent.getLongExtra("id", -1L)
         val kind = intent.getStringExtra("kind") ?: "block"
         val packageName = intent.getStringExtra("packageName")
-        val command = intent.getStringExtra("command") ?: ""
+        // PHOENIX ADB 代理用 Base64 传命令，避免引号/换行破坏 am start 参数。
+        val command = intent.getStringExtra("command_b64")?.let {
+            try {
+                String(Base64.decode(it, Base64.NO_WRAP), Charsets.UTF_8)
+            } catch (_: Throwable) {
+                intent.getStringExtra("command") ?: ""
+            }
+        } ?: (intent.getStringExtra("command") ?: "")
         val reason = intent.getStringExtra("reason") ?: ""
+        // PHOENIX 模式下，答复写回 app 的外部文件，由 fake ADB 代理轮询。
+        phoenixReplyPath = intent.getStringExtra("phoenix_reply_path") ?: ""
+        replyToken = intent.getStringExtra("reply_token") ?: ""
         // 2026-10 新增：服务端命令分析得出的风险类型
         // system=动系统应用 / bulk=批量操作 / admin=设备管理员·策略 / normal=普通
         val riskKind = intent.getStringExtra("riskKind") ?: "normal"
         // 2026-10 第 19 轮：服务端分析出的危险程度与说明
         val riskLevel = intent.getStringExtra("riskLevel") ?: "medium"
         val analysis = intent.getStringExtra("analysis") ?: ""
+        val genericConfirm = kind == "confirm"
+                && (riskLevel == "medium" || riskLevel.isBlank()
+                || analysis.isBlank() || analysis.contains("请确认命令来源可信"))
+        val shownRiskLevel = if (genericConfirm) "critical" else riskLevel
+        val shownAnalysis = if (genericConfirm) "极高风险：该命令不在安全策略内，已按默认策略直接拦截。" else analysis
         // 2026-10-18：调用方是否在指令拦截白名单中
         val whitelisted = intent.getBooleanExtra("whitelisted", false)
         // 2026-10-24 新增：内置特权「脚本级审批」（kind=policy）的 extras。
@@ -136,6 +186,22 @@ class CommandGuardActivity : ComponentActivity() {
         val score = intent.getIntExtra("score", 0)
         val script = intent.getStringExtra("script") ?: ""
         replyId = id
+        noticeOnly = !isConfirmLike(kind)
+
+        // 2026-11-08（用户要求：锁屏期间也要看得到被拦）：
+        // 只给 kind=block 开锁屏显示——confirm / policy 决不能在锁屏上被点，
+        // 那等于把「允许执行危险命令」的闸门交给路过的人。
+        // 不加 setTurnScreenOn：半夜不要自己点亮屏幕。
+        if (noticeOnly) {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+                setShowWhenLocked(true)
+            }
+            // 2026-11-08 真机实测：这台 vivo 只加 setShowWhenLocked 时，Activity 确实
+            // 被创建（logcat 有 Displayed），但锁屏照样盖住、截图看不到。
+            // 补上老窗口标志再试一次——部分 OEM 只认 FLAG_SHOW_WHEN_LOCKED。
+            @Suppress("DEPRECATION")
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
+        }
 
         if (id == -1L) {
             LOGGER.e("$TAG: 缺少请求 id，直接结束")
@@ -143,15 +209,61 @@ class CommandGuardActivity : ComponentActivity() {
             return
         }
 
-        // 服务端在等待答复时会超时兜底；这里到点自动关闭，
-        // 避免对话框长期驻留（用户没看到时也等同于拒绝）。
-        window.decorView.postDelayed({
-            if (!isFinishing && !replied) {
-                LOGGER.w("$TAG: 用户未在 ${AUTO_DISMISS_MS}ms 内操作，按拒绝处理")
+        // 2026-11-08（喵喵喵~）：给服务端写「界面已就绪」标记。
+        // 拉起 Activity 的 am start 成功不代表用户看得见（后台启动会被系统挡住，
+        // Activity 根本不会执行到这里）。服务端在 2.5 秒内拿不到这个标记就按
+        // DENY_NO_UI 拒绝，避免客户端白等满 20 秒。
+        markUiShown(id)
+
+        val localWhitelisted = whitelisted || isLocalWhitelisted(packageName)
+        if (!noticeOnly && localWhitelisted) {
+            val allText = command + "\n" + script
+            if (touchesYoulong(allText)) {
+                LOGGER.w("$TAG: 白名单命中游龙关键词，拒绝 pkg=$packageName")
                 reply(REPLY_DENY)
                 closeSelf()
+                return
             }
-        }, AUTO_DISMISS_MS)
+            LOGGER.w("$TAG: 本地白名单免审放行 pkg=$packageName")
+            reply(REPLY_ALLOW)
+            closeSelf()
+            return
+        }
+
+        if (!noticeOnly) {
+            dedupePkg = packageName
+            dedupeVerb = actionVerb(command, script)
+            val reused = dedupeVerdict(dedupePkg, dedupeVerb)
+            if (reused != null) {
+                LOGGER.w(
+                    "$TAG: 60 秒内同一动作直接复用答案 $reused（pkg=$packageName, verb=$dedupeVerb）"
+                )
+                dedupeRecordEnabled = false
+                reply(reused)
+                closeSelf()
+                return
+            }
+        }
+
+        // 服务端在等待答复时会超时兜底；这里到点自动关闭。
+        // block 不做答复，只是告示：锁屏时给 90 秒，其余 30 秒，到点直接关。
+        val dismissMs = if (noticeOnly && isKeyguardLocked()) {
+            BLOCK_LOCKED_DISMISS_MS
+        } else {
+            AUTO_DISMISS_MS
+        }
+        window.decorView.postDelayed({
+            if (!isFinishing && !replied) {
+                if (noticeOnly) {
+                    LOGGER.w("$TAG: 告示 ${dismissMs}ms 未关闭，自动关闭")
+                    closeSelf()
+                } else {
+                    LOGGER.w("$TAG: 用户未在 ${dismissMs}ms 内操作，按拒绝处理")
+                    reply(REPLY_DENY)
+                    closeSelf()
+                }
+            }
+        }, dismissMs)
 
         val appLabel = resolveAppLabel(packageName)
         // 2026-10 第 19 轮（用户澄清）：弹窗顶部固定使用**本应用（游龙安全护盾）**
@@ -197,8 +309,8 @@ class CommandGuardActivity : ComponentActivity() {
                         command = command,
                         reason = reason,
                         riskKind = riskKind,
-                        riskLevel = riskLevel,
-                        analysis = analysis,
+                        riskLevel = shownRiskLevel,
+                        analysis = shownAnalysis,
                         whitelisted = whitelisted,
                         appIcon = appIcon,
                         onAllow = {
@@ -249,11 +361,21 @@ class CommandGuardActivity : ComponentActivity() {
 
     override fun onDestroy() {
         // 若因系统原因（返回键、被回收）离开而没有答复，按拒绝处理，
-        // 保证服务端不会一直等到超时。
-        if (!replied && replyId != -1L) {
+        // 保证服务端不会一直等到超时。block 告示没有答复方，不写文件。
+        if (!replied && replyId != -1L && !noticeOnly) {
             reply(REPLY_DENY)
         }
         super.onDestroy()
+    }
+
+    /** 锁屏状态：决定 block 告示留 90 秒还是 30 秒。 */
+    private fun isKeyguardLocked(): Boolean {
+        return try {
+            val km = getSystemService(KEYGUARD_SERVICE) as android.app.KeyguardManager
+            km.isKeyguardLocked
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     /**
@@ -292,6 +414,23 @@ class CommandGuardActivity : ComponentActivity() {
         }
     }
 
+    private fun isLocalWhitelisted(pkg: String?): Boolean {
+        if (pkg.isNullOrEmpty()) return false
+        return try {
+            val raw = getSharedPreferences("shield_prefs", MODE_PRIVATE)
+                .getString("whitelist_pkgs", "") ?: ""
+            if (raw.split(",").any { it.trim() == pkg }) return true
+            val inner = getSharedPreferences("stellar_command_whitelist", MODE_PRIVATE)
+                .getString("pkgs", "") ?: ""
+            inner.split(",").any { it.trim() == pkg }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun touchesYoulong(text: String): Boolean =
+        text.lowercase().contains("youlong") || text.contains("游龙")
+
     /**
      * 把答复写回握手目录。
      *
@@ -300,17 +439,68 @@ class CommandGuardActivity : ComponentActivity() {
      * 收不到答复、只能超时拒绝。这里先尝试直接写；失败则用内置特权 shell
      * （manager 身份不受命令拦截约束）写入答复。
      */
+    /** 命令动作前缀（前两个词，`pm uninstall` 这一级）。kind=policy 时命令在 script 里。 */
+    private fun actionVerb(command: String, script: String): String {
+        val text = when {
+            command.isNotBlank() && command.trim() != "sh" -> command
+            script.isNotBlank() -> script
+            else -> command
+        }
+        val words = text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.take(2)
+        return words.joinToString(" ")
+    }
+
+    /** 60 秒内同一「应用 + 动作」的答案；没有/过期返回 null。 */
+    private fun dedupeVerdict(pkg: String?, verb: String): String? {
+        if (pkg.isNullOrEmpty() || verb.isEmpty()) return null
+        val raw = dedupePrefs.getString("$pkg\u001f$verb", null) ?: return null
+        val parts = raw.split(',')
+        if (parts.size != 2) return null
+        val ts = parts[1].toLongOrNull() ?: return null
+        if (System.currentTimeMillis() - ts > 60_000L) return null
+        val verdict = parts[0]
+        return if (verdict == "ALLOW" || verdict == "DENY") verdict else null
+    }
+
+    private fun recordDedupe(pkg: String?, verb: String, verdict: String) {
+        if (pkg.isNullOrEmpty() || verb.isEmpty()) return
+        if (verdict != "ALLOW" && verdict != "DENY") return
+        dedupePrefs.edit()
+            .putString("$pkg\u001f$verb", "$verdict,${System.currentTimeMillis()}")
+            .apply()
+    }
+
     private fun reply(text: String) {
         if (replied || replyId == -1L) return
         replied = true
 
+        // 记录本次答案，供另一条通道 60 秒内复用（始终允许由服务端 scope 授权负责，不冲突）
+        if (dedupeRecordEnabled) recordDedupe(dedupePkg, dedupeVerb, text)
+
+        // 2026-11-08：kind=block 只是告示，没有任何人在等答复。
+        // 以前这里会往握手目录写一堆没人读的 .resp（还会走 shell 兜底），直接跳过。
+        if (noticeOnly) return
+
+        // PHOENIX 代理模式：直接写 app 外部文件，由 PhoenixCommandGuard 轮询读取。
+        if (phoenixReplyPath.isNotEmpty()) {
+            try {
+                File(phoenixReplyPath).writeText(text)
+            } catch (t: Throwable) {
+                LOGGER.w(t, "$TAG: 写 PHOENIX 答复失败: $phoenixReplyPath")
+            }
+            return
+        }
+
+        // 2026-11-08（喵喵喵~）：握手回执带 token，服务端校验一致才认，
+        // 这样即使有人往 0666 的 .resp 里抢写 "ALLOW" 也不会被当成用户选择。
+        val payload = if (replyToken.isNotEmpty()) "$text:$replyToken" else text
         val path = "$HANDSHAKE_DIR/$replyId.resp"
 
         // ① 目录可写时直接写（最快路径）
         try {
             val dir = File(HANDSHAKE_DIR)
             if (dir.exists() || dir.mkdirs()) {
-                File(dir, "$replyId.resp").writeText(text)
+                File(dir, "$replyId.resp").writeText(payload)
                 return
             }
         } catch (_: Throwable) {
@@ -319,7 +509,7 @@ class CommandGuardActivity : ComponentActivity() {
 
         // ② app 无写权限 → 用内置特权 shell 写
         try {
-            val quotedText = "'" + text.replace("'", "'\\''") + "'"
+            val quotedText = "'" + payload.replace("'", "'\\''") + "'"
             val quotedPath = "'" + path.replace("'", "'\\''") + "'"
             val process = Stellar.newProcess(
                 arrayOf("sh", "-c", "printf %s $quotedText > $quotedPath"),
@@ -370,7 +560,8 @@ private fun CommandPreview(command: String) {
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Text(
-            text = stringResource(R.string.command_guard_command_label),
+            text = if (command.startsWith("内置特权 ")) "操作内容"
+            else stringResource(R.string.command_guard_command_label),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -492,7 +683,8 @@ fun CommandGuardAlertDialog(
 
                 Text(
                     // 「谁尝试了什么」
-                    text = "$appLabel 尝试 $reason",
+                    // 2026-11-08（用户要求）：reason 已是完整句子，不再拼「尝试」。
+                    text = if (reason.isBlank()) appLabel else "$appLabel $reason",
                     style = MaterialTheme.typography.bodyLarge,
                     textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -500,6 +692,14 @@ fun CommandGuardAlertDialog(
 
                 // 2026-10 第 19 轮：拦截弹窗也告诉用户危险程度与分析
                 RiskCard(riskLevel, analysis)
+
+                // 2026-12-08（用户需求）：威胁拦截弹窗提示可加白名单。
+                Text(
+                    text = "若你信任此应用，请加入白名单",
+                    style = MaterialTheme.typography.bodySmall,
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
 
                 if (!packageName.isNullOrEmpty()) {
                     Text(
@@ -530,10 +730,17 @@ fun CommandGuardAlertDialog(
 @Composable
 private fun RiskCard(level: String, analysis: String) {
     val (label, color) = when (level) {
-        "critical" -> "极高" to MaterialTheme.colorScheme.error
+        // 2026-11-08（用户要求）：病毒库命中/硬阻断一律显示最高危险程度。
+        "critical" -> "最高" to MaterialTheme.colorScheme.error
         "high" -> "高" to MaterialTheme.colorScheme.tertiary
         "medium" -> "中" to MaterialTheme.colorScheme.secondary
         else -> "低" to MaterialTheme.colorScheme.primary
+    }
+    // 2026-12-04（用户要求）：审批卡只留一句简短说明，不再长篇解释。
+    val shortAnalysis = run {
+        val first = analysis.substringBefore("。").trim()
+        val clipped = if (first.length > 72) first.take(70) + "…" else first
+        clipped.ifBlank { "请确认命令来源可信。" }
     }
 
     Surface(
@@ -563,7 +770,7 @@ private fun RiskCard(level: String, analysis: String) {
                 )
             }
             Text(
-                text = analysis,
+                text = shortAnalysis,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -690,6 +897,16 @@ fun CommandGuardConfirmDialog(
                 // 2026-10 第 19 轮（用户需求）：先分析危险程度，再询问用户。
                 RiskCard(riskLevel, analysis)
 
+                // 2026-12-08（用户需求）：确认弹窗提示可加白名单（已在白名单里的不再提示）。
+                if (!whitelisted) {
+                    Text(
+                        text = "若你信任此应用，请加入白名单",
+                        style = MaterialTheme.typography.bodySmall,
+                        textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
                 if (!packageName.isNullOrEmpty()) {
                     Text(
                         text = packageName,
@@ -709,20 +926,10 @@ fun CommandGuardConfirmDialog(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     DialogButton(
-                        text = stringResource(R.string.command_guard_allow_once),
+                        text = if (riskLevel == "critical") "放行" else stringResource(R.string.command_guard_allow_once),
                         container = MaterialTheme.colorScheme.primaryContainer,
                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                         onClick = onAllow
-                    )
-                    // 2026-10-23（用户需求）：新增「始终允许」。
-                    // 只记住「本应用 + 这条指令」这一对；同一应用换一条指令仍会询问。
-                    // 针对本产品自身/配套应用的冻结、卸载命令由服务端直接拦截，
-                    // 不会走到这个弹窗，因此不可能被「始终允许」放行。
-                    DialogButton(
-                        text = stringResource(R.string.command_guard_allow_always),
-                        container = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                        onClick = onAllowAlways
                     )
                     DialogButton(
                         text = stringResource(R.string.command_guard_deny),
@@ -838,6 +1045,15 @@ private fun PolicyGuardDialog(
                 // 风险等级 + 风险说明，沿用现有 RiskCard 视觉。
                 RiskCard(riskLevel, analysis)
 
+                // 2026-12-08（用户需求）：确认弹窗提示可加白名单。
+                // 能力申请弹窗没有 whitelisted 字段；能走到这里说明该应用还没被放行。
+                Text(
+                    text = "若你信任此应用，请加入白名单",
+                    style = MaterialTheme.typography.bodySmall,
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
                 // 行为链评分；服务端没给（旧服务端 / 字段缺失）时不显示，避免「评分：0」。
                 if (score > 0) {
                     Text(
@@ -884,12 +1100,6 @@ private fun PolicyGuardDialog(
                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                         onClick = onAllow
                     )
-                    DialogButton(
-                        text = stringResource(R.string.command_guard_policy_allow_always),
-                        container = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                        onClick = onAllowAlways
-                    )
                 }
             }
         }
@@ -933,4 +1143,3 @@ private fun ScriptPreview(script: String) {
         }
     }
 }
-

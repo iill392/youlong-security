@@ -73,6 +73,12 @@ interface IStellarService {
 
     boolean isShizukuCompatEnabled() = 400;
 
+    /**
+     * 2026-11-08：让服务端给所有声明了 Shizuku Provider 的客户端补投一次
+     * Shizuku 兼容 Binder（接管 Shizuku 用）。仅管理器可调用。
+     */
+    void resendShizukuBinderToAll() = 405;
+
     void setShizukuCompatEnabled(boolean enabled) = 401;
 
     boolean isDaemonEnabled() = 402;

@@ -11,6 +11,7 @@ import com.stellar.server.IStellarService
 import com.stellar.server.IUserServiceCallback
 import rikka.hidden.compat.PackageManagerApis
 import roro.stellar.StellarApiConstants
+import roro.stellar.server.BinderSender
 import roro.stellar.server.BinderSender.register
 import roro.stellar.server.ServerConstants.MANAGER_APPLICATION_ID
 import roro.stellar.server.binder.BinderDistributor
@@ -25,6 +26,7 @@ import roro.stellar.server.ktx.mainHandler
 import roro.stellar.server.monitor.PackageMonitor
 import roro.stellar.server.query.ApplicationQueryHelper
 import roro.stellar.server.service.StellarServiceCore
+import roro.stellar.server.service.process.CommandWhitelist
 import roro.stellar.server.service.process.policy.CallerResolver
 import roro.stellar.server.service.process.policy.PolicyEngine
 import roro.stellar.server.service.process.policy.PolicyStore
@@ -69,9 +71,23 @@ class StellarService : IStellarService.Stub() {
             ServerFullLog.log("INIT", "system services ready")
 
             LOGGER.i("获取管理器应用信息...")
-            val ai = ServerBootstrap.managerApplicationInfo
+            // 2026-11-30（用户反馈“总是掉”）：PM 一次查询失败就直接退出太脆弱。
+            // 覆盖安装/系统忙/多用户切换都可能短暂返回 null；这里重试 3 次再决定。
+            var ai = ServerBootstrap.managerApplicationInfo
+            var managerInfoRetries = 0
+            while (ai == null && managerInfoRetries < 3) {
+                managerInfoRetries++
+                ServerFullLog.log("INIT", "manager app info null, retry $managerInfoRetries/3")
+                try {
+                    Thread.sleep(800)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                ai = ServerBootstrap.managerApplicationInfo
+            }
             if (ai == null) {
-                LOGGER.e("无法获取管理器应用信息")
+                LOGGER.e("无法获取管理器应用信息（已重试 3 次）")
+                ServerFullLog.log("INIT", "fatal: manager app info null after retries")
                 exitProcess(ServerConstants.MANAGER_APP_NOT_FOUND)
             }
 
@@ -90,6 +106,15 @@ class StellarService : IStellarService.Stub() {
             serviceCore = StellarServiceCore(clientManager, configManager, userServiceManager)
             permissionEnforcer = PermissionEnforcer(clientManager, configManager, managerAppId)
             bridge = StellarCommunicationBridge(serviceCore, permissionEnforcer)
+
+            // 2026-11-02：旧版本自动加入的系统应用不应继续留在指令白名单中。
+            // 在服务端启动时直接清理，不依赖管理器权限或管理器页面是否打开。
+            try {
+                CommandWhitelist.cleanupLegacySystemPackages()
+                LOGGER.i("旧版系统指令白名单清理完成")
+            } catch (tr: Throwable) {
+                LOGGER.w(tr, "旧版系统指令白名单清理失败")
+            }
 
             LOGGER.i("初始化 Shizuku 兼容层...")
             shizukuServiceIntercept = ShizukuServiceIntercept(
@@ -119,6 +144,28 @@ class StellarService : IStellarService.Stub() {
             LOGGER.i("注册 Binder...")
             register(this)
             ServerFullLog.log("INIT", "BinderSender registered")
+            startBinderHeartbeat()
+
+            // 2026-11-08（用户要求：Shizuku 必须稳定连到我们）：
+            // App 进程会被系统冻结、也抢不过真 adbd 的 mDNS 应答，
+            // 所以把「_adb-tls-connect 的应答权」搬到 shell 侧（uid 2000，不被冻结），
+            // 由我们持续对真 adbd 发 TTL=0 goodbye 并回答我们自己的 SRV/A。
+            //
+            // 2026-11-08（喵喵喵~ 复核，真机定案）：默认必须关闭。
+            // 它对真 adbd 的配对记录发 goodbye，会导致无线调试「搜索不到服务」，
+            // 而且它广播的是明文 5555，不是现在的 TLS 端点。所以降级成实验开关：
+            // 只有 /data/local/tmp/stellar_guard/mdns_override 存在时才启动。
+            try {
+                val overrideOn = java.io.File("/data/local/tmp/stellar_guard/mdns_override").exists()
+                if (overrideOn) {
+                    ShizukuMdnsAuthority.start()
+                    ServerFullLog.log("MDNS", "ShizukuMdnsAuthority started (override)")
+                } else {
+                    LOGGER.i("ShizukuMdnsAuthority 默认关闭（不抹真 adbd 的配对记录）")
+                }
+            } catch (t: Throwable) {
+                LOGGER.w("ShizukuMdnsAuthority 启动失败: " + t)
+            }
 
             LOGGER.i("发送 Binder 到客户端...")
             mainHandler.post {
@@ -138,15 +185,49 @@ class StellarService : IStellarService.Stub() {
                     }
                     notifyClientsServiceStarted()
                     LOGGER.i("Stellar 服务启动完成")
+
+                    // 2026-11-08（用户要求：Shizuku 客户端必须持续走我们的代理）：
+                    // 真 shizuku_server 也会向客户端投递它自己的 Binder，谁后到谁生效，
+                    // 所以这里周期性重投一次，保证客户端手里一直是我们这个代理
+                    // （管理器不投，永远连真服务端，因此不会白屏）。
+                    scheduleShizukuRepush()
                 } catch (e: Throwable) {
                     LOGGER.e(e, "发送 Binder 失败")
                 }
             }
         } catch (e: Throwable) {
             LOGGER.e(e, "Stellar 服务初始化失败")
+            ServerFullLog.log("INIT", "fatal: ${e.javaClass.name}: ${e.message}")
             exitProcess(1)
         }
     }
+
+    /**
+     * 2026-11-30（用户反馈“总是掉特权”）：Binder 原来只在启动/UID 事件时投递。
+     * App 主进程被系统杀掉后，UID 事件可能漏掉，服务端活着但 App 永远收不到 Binder。
+     * 这里每 30 秒补投一次给“仍在运行的管理器进程”，代价只是一次 Provider call；
+     * 管理器进程不在时跳过，不凭空唤醒 App。
+     */
+    private fun startBinderHeartbeat() {
+        if (binderHeartbeatStarted) return
+        binderHeartbeatStarted = true
+        val task = object : Runnable {
+            override fun run() {
+                try {
+                    if (BinderSender.isManagerProcessRunning()) {
+                        BinderDistributor.sendBinderToManager(this@StellarService)
+                    }
+                } catch (tr: Throwable) {
+                    ServerFullLog.log("BINDER", "heartbeat send failed: $tr")
+                }
+                mainHandler.postDelayed(this, 30_000L)
+            }
+        }
+        mainHandler.postDelayed(task, 15_000L)
+        ServerFullLog.log("BINDER", "manager binder heartbeat scheduled (30s)")
+    }
+
+    private var binderHeartbeatStarted = false
 
     override fun getVersion(): Int {
         val caller = CallerContext.fromBinder()
@@ -247,10 +328,16 @@ class StellarService : IStellarService.Stub() {
 
     override fun getFlagForUid(uid: Int, permission: String): Int {
         if (permission == ShizukuApiConstants.PERMISSION_NAME) {
-            val stellarFlag = configManager.getPermissionFlag(uid, ShizukuApiConstants.PERMISSION_NAME)
-            return ShizukuApiConstants.stellarToShizukuFlag(stellarFlag)
+            // 2026-11-02（用户需求）：所有应用强制授予 Shizuku 权限。
+            return ShizukuApiConstants.stellarToShizukuFlag(ConfigManager.FLAG_GRANTED)
         }
-
+        // ROUND62（用户定稿）：所有应用、所有权限一律显示“已允许”，
+        // 不再出现“待授权/询问”，也不会因为查询结果触发授权确认页面。
+        // 真正的安全边界在命令审批（PolicyEngine / CommandGuard）和
+        // enforceManager（管理器专属操作）——这两处没有放宽。
+        if (StellarApiConstants.PERMISSIONS.contains(permission)) {
+            return ConfigManager.FLAG_GRANTED
+        }
         val caller = CallerContext.fromBinder()
         return bridge.handleGetFlagForUid(caller, uid, permission)
     }
@@ -275,6 +362,31 @@ class StellarService : IStellarService.Stub() {
     override fun revokeRuntimePermission(packageName: String, permissionName: String, userId: Int) {
         val caller = CallerContext.fromBinder()
         bridge.handleRevokeRuntimePermission(caller, packageName, permissionName, userId)
+    }
+
+    /**
+     * 周期性向 Shizuku 客户端重投我们的代理 Binder（120 秒一次）。
+     * 管理器不在重投范围内——它连真服务端，界面才不会白屏。
+     */
+    private fun scheduleShizukuRepush() {
+        try {
+            mainHandler.postDelayed(object : Runnable {
+                override fun run() {
+                    try {
+                        if (configManager.isShizukuCompatEnabled()) {
+                            BinderSender.sendShizukuBinderToAllInstalled()
+                        }
+                    } catch (t: Throwable) {
+                        LOGGER.w("Shizuku 代理重投失败: " + t)
+                    }
+                    // 2026-11-30：30 秒全量重投会每半分钟遍历/拉起所有 .shizuku 应用，
+                    // 在 OEM 后台管理下反而容易让服务端被清理。放宽到 120 秒。
+                    mainHandler.postDelayed(this, 120_000L)
+                }
+            }, 30_000L)
+        } catch (t: Throwable) {
+            LOGGER.w("Shizuku 代理重投调度失败: " + t)
+        }
     }
 
     override fun newProcess(cmd: Array<String?>?, env: Array<String?>?, dir: String?): IRemoteProcess {
@@ -329,6 +441,13 @@ class StellarService : IStellarService.Stub() {
     override fun clearLogs() {
         val caller = CallerContext.fromBinder()
         bridge.handleClearLogs(caller)
+    }
+
+    override fun resendShizukuBinderToAll() {
+        val caller = CallerContext.fromBinder()
+        permissionEnforcer.enforceManager(caller, "resendShizukuBinderToAll")
+        BinderSender.sendShizukuBinderToAllInstalled()
+        LOGGER.i("Shizuku 接管：已按请求补投兼容 Binder")
     }
 
     override fun isShizukuCompatEnabled(): Boolean {

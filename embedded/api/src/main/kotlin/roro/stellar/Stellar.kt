@@ -602,6 +602,15 @@ object Stellar {
     }
 
     @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP_PREFIX)
+    /** 2026-11-08：请求服务端给所有 Shizuku 客户端补投兼容 Binder（接管用）。 */
+    fun resendShizukuBinderToAll() {
+        try {
+            requireService().resendShizukuBinderToAll()
+        } catch (e: RemoteException) {
+            throw rethrowAsRuntimeException(e)
+        }
+    }
+
     fun setShizukuCompatEnabled(enabled: Boolean) {
         try {
             requireService().setShizukuCompatEnabled(enabled)

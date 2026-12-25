@@ -1,3 +1,4 @@
+// 业务逻辑
 package com.youlong.hd;
 
 import android.content.Context;
@@ -10,12 +11,12 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
 
-/**
- * 2026-10-30：运行事件日志。
- *
- * 写入 App 外部目录 runtime_events.log，服务端也会向同一文件追加事件。
- * 记录：App 打开/恢复、进入内置特权界面、服务端启动、版本变化、自动重启等。
- */
+
+
+
+
+
+
 public final class RuntimeEventLog {
 
     private static final String TAG = "RuntimeEventLog";
@@ -38,12 +39,14 @@ public final class RuntimeEventLog {
             String line = "[" + new SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.CHINA)
                     .format(new Date()) + "] [" + source + "] " + message;
             append(context.getApplicationContext(), line);
+            
+            FullActionLog.log(context, "RT-" + source, message);
         } catch (Throwable tr) {
             Log.w(TAG, "写运行日志失败", tr);
         }
     }
 
-    /** 服务端等外部进程也可调用。 */
+    
     public static void append(Context context, String line) {
         synchronized (LOCK) {
             try {

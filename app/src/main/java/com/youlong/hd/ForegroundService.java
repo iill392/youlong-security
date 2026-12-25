@@ -1,3 +1,4 @@
+// 守护逻辑
 package com.youlong.hd;
 
 import android.app.ActivityManager;
@@ -22,22 +23,22 @@ import androidx.core.content.ContextCompat;
 import java.io.File;
 import java.util.List;
 
-/**
- * 哨兵守护服务 — 运行在独立进程（:guard）
- *
- * "哨兵"机制核心：与主进程 ProtectService 互相监视，兄弟被杀立即复活。
- * 三重保障：
- *   1. 守护线程每 5 秒用 ActivityManager 检查主进程 ProtectService，
- *      发现被杀立即 startForegroundService 拉起；
- *   2. 动态注册 ACTION_TIME_TICK（系统每分钟广播，不经 AlarmManager，
- *      厂商省电策略无法延迟前台进程接收）；
- *   3. Native fork 子进程（GuardNative.startSentinel）：C 层独立进程
- *      实时监视主进程/哨兵进程存活，兄弟死亡立即写标记文件，
- *      Java 层轮询核实后拉起。
- *
- * 本进程（哨兵）被杀 → 主进程 ProtectService 的 tick 循环检测到并拉起
- * （ProtectService 内实现，构成双向守护）。
- */
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 public class ForegroundService extends Service {
     private static final String TAG = "GuardService";
     private static final String CHANNEL_ID = "guard_channel";
@@ -47,25 +48,28 @@ public class ForegroundService extends Service {
     private Thread guardThread;
     private final Object lock = new Object();
     private BroadcastReceiver tickReceiver;
+    private volatile int lastSentinelPid = -1;
 
     @Override
     public void onCreate() {
         super.onCreate();
-        createChannel();
-        startForeground(NOTIFY_ID, buildNotify());
-        // 2026-10-30：只开自动拦截时不启动哨兵，也不显示“自动拦截运行中”通知。
+        FullActionLog.log(this, "GUARD", "ForegroundService.onCreate pid="
+                + Process.myPid());
+        
+        
         if (!guardTriggerOn()) {
-            try { stopForeground(true); } catch (Exception ignored) {}
             stopSelf();
             return;
         }
+        createChannel();
+        startForeground(NOTIFY_ID, buildNotify());
 
-        // 动态注册系统每分钟广播：不依赖 AlarmManager
+        
         tickReceiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context c, Intent i) {
                 checkAndRevive("TIME_TICK");
-                // 同步刷新"已开启守护多久"（系统每分钟发一次，成本极低）
+                
                 updateNotify();
             }
         };
@@ -74,11 +78,13 @@ public class ForegroundService extends Service {
             registerReceiver(tickReceiver, f);
         } catch (Exception ignored) {}
 
-        // Native fork 哨兵：独立 C 子进程监视兄弟存活
+        
         try {
-            GuardNative.startSentinel(findMainProcessPid(), Process.myPid(),
+            lastSentinelPid = GuardNative.startSentinel(findMainProcessPid(), Process.myPid(),
                     getFilesDir().getAbsolutePath());
-        } catch (Throwable ignored) {}
+            FullActionLog.log(this, "GUARD", "Native 哨兵启动 pid=" + lastSentinelPid);
+        } catch (Throwable ignored) {
+        }
 
         running = true;
         guardThread = new Thread(this::guardLoop, "guard-sentinel");
@@ -86,19 +92,18 @@ public class ForegroundService extends Service {
         Log.i(TAG, "哨兵服务启动 pid=" + Process.myPid());
     }
 
-    /**
-     * 2026-10-30：实时守护/摇一摇/音量触发才需要哨兵通知；自动拦截不算。
-     */
+    
+
+
+
     private boolean guardTriggerOn() {
         SharedPreferences sp = getSharedPreferences("shield_prefs", MODE_PRIVATE);
-        return sp.getBoolean("protect_on", false)
-                || sp.getBoolean("shake_trigger_on", false)
-                || sp.getBoolean("volume_trigger_on", false);
+        return sp.getBoolean("protect_on", false);
     }
 
-    /**
-     * 哨兵通知：实时守护时显示"已守护多久"；只开自动拦截时如实显示自动拦截状态。
-     */
+    
+
+
     private Notification buildNotify() {
         SharedPreferences sp = getSharedPreferences("shield_prefs", MODE_PRIVATE);
         long start = sp.getLong("protect_start_time", 0L);
@@ -116,7 +121,7 @@ public class ForegroundService extends Service {
         NotificationCompat.Builder b = new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setContentTitle("游龙安全护盾")
                 .setContentText(protectOn ? ("已守护 " + duration) : "自动拦截运行中（未开启实时守护）")
-                .setSmallIcon(android.R.drawable.ic_menu_manage)
+                .setSmallIcon(com.youlong.hd.R.mipmap.ic_launcher)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setShowWhen(false)
@@ -133,7 +138,7 @@ public class ForegroundService extends Service {
         } catch (Exception ignored) {}
     }
 
-    /** 守护时长格式化：X天X小时X分钟 / X小时X分钟 / X分钟 */
+    
     private String formatDuration(long ms) {
         if (ms < 0) ms = 0;
         long totalMin = ms / 60000L;
@@ -151,12 +156,16 @@ public class ForegroundService extends Service {
         while (running) {
             try {
                 long now = System.currentTimeMillis();
-                // 主进程 PID 可能变化，每 30 秒刷新 native 哨兵监视目标
+                
                 if (now - lastPidUpdate > 30_000) {
                     lastPidUpdate = now;
                     try {
-                        GuardNative.startSentinel(findMainProcessPid(), Process.myPid(),
+                        int pid = GuardNative.startSentinel(findMainProcessPid(), Process.myPid(),
                                 getFilesDir().getAbsolutePath());
+                        if (pid != lastSentinelPid) {
+                            lastSentinelPid = pid;
+                            FullActionLog.log(this, "GUARD", "Native 哨兵已刷新 pid=" + pid);
+                        }
                     } catch (Throwable ignored) {}
                 }
                 checkAndRevive("guard-loop");
@@ -171,21 +180,27 @@ public class ForegroundService extends Service {
         }
     }
 
-    /** 主检查：主进程被杀则拉起；native 哨兵标记核实后清除 */
+    
     private void checkAndRevive(String from) {
-        // 开关全关 = 用户已关闭守护 → 哨兵退场（自身停止，不拉起任何东西）
+        
+        if (!guardTriggerOn()) {
+            stopSelf();
+            return;
+        }
+        
         if (!anyTriggerOn()) {
             stopSelf();
             return;
         }
         if (!isServiceRunning(ProtectService.class)) {
             Log.w(TAG, "[" + from + "] 主进程 ProtectService 已停止，哨兵拉起...");
+            FullActionLog.log(this, "GUARD", "[" + from + "] 检测到主服务停止，拉起 ProtectService");
             try {
-                Intent si = new Intent(this, ProtectService.class);
-                ContextCompat.startForegroundService(this, si);
+                
+                ProtectService.startCompat(this);
             } catch (Exception ignored) {}
         }
-        // native 哨兵标记：主进程曾死 → 核实已恢复运行则清除
+        
         try {
             File md = new File(getFilesDir(), "sentinel_main_dead");
             if (md.exists() && isServiceRunning(ProtectService.class)) {
@@ -194,7 +209,7 @@ public class ForegroundService extends Service {
         } catch (Exception ignored) {}
     }
 
-    /** 任一开关开启？（2026-10：自动拦截也算 —— 不开实时守护也要保留哨兵） */
+    
     private boolean anyTriggerOn() {
         SharedPreferences sp = getSharedPreferences("shield_prefs", Context.MODE_MULTI_PROCESS);
         return sp.getBoolean("protect_on", false)
@@ -203,7 +218,7 @@ public class ForegroundService extends Service {
                 || sp.getBoolean("auto_block_on", true);
     }
 
-    /** 主进程 PID（com.youlong.hd，不含 :guard 后缀），找不到返回 -1 */
+    
     private int findMainProcessPid() {
         try {
             ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
@@ -248,6 +263,7 @@ public class ForegroundService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        FullActionLog.log(this, "GUARD", "ForegroundService.onDestroy");
         synchronized (lock) {
             lock.notifyAll();
         }

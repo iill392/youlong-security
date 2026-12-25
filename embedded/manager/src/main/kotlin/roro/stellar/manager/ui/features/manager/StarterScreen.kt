@@ -42,6 +42,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.rememberScrollState
@@ -70,7 +71,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.topjohnwu.superuser.CallbackList
 import com.topjohnwu.superuser.Shell
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -84,6 +87,8 @@ import roro.stellar.manager.AppConstants
 import roro.stellar.manager.compat.LocalNetwork
 import roro.stellar.manager.diagnostics.FullDiagnostics
 import roro.stellar.manager.startup.command.Starter
+import roro.stellar.manager.startup.StartupLogPolicy
+import roro.stellar.manager.startup.worker.LaunchRecoveryPolicy
 import roro.stellar.manager.StellarSettings
 import roro.stellar.manager.ui.navigation.components.FixedTopAppBar
 import roro.stellar.manager.ui.theme.AppShape
@@ -91,6 +96,7 @@ import roro.stellar.manager.ui.theme.AppSpacing
 import roro.stellar.manager.util.EnvironmentUtils
 import java.io.EOFException
 import java.net.ConnectException
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import javax.net.ssl.SSLException
 import kotlin.time.Duration.Companion.milliseconds
@@ -108,6 +114,17 @@ data class StepData(
     val isOptional: Boolean = false
 )
 
+/** 系统「无线调试」开关是否打开（Settings.Global.adb_wifi_enabled）。 */
+private fun isWifiAdbEnabled(context: android.content.Context): Boolean {
+    return try {
+        android.provider.Settings.Global.getInt(
+            context.contentResolver, "adb_wifi_enabled", 0
+        ) == 1
+    } catch (_: Throwable) {
+        true  // 读不到时不打扰用户
+    }
+}
+
 @RequiresApi(Build.VERSION_CODES.O)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -116,6 +133,7 @@ internal fun StarterScreen(
     host: String?,
     port: Int,
     hasSecureSettings: Boolean = false,
+    showManualPairing: Boolean = false,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -138,16 +156,48 @@ internal fun StarterScreen(
 
     val hasLocalNetworkPermission by viewModel.hasLocalNetworkPermission.collectAsState()
 
-    // 2026-10-18：通知被关闭/渠道被屏蔽时，配对通知不会出现。
-    // 用应用内对话框兜底，端口由 AdbPairingService.pairingPort 同步。
-    val pairingPort by AdbPairingService.pairingPort.collectAsState()
-    var showPairingCodeDialog by remember { mutableStateOf(false) }
-    var pairingCodeInput by remember { mutableStateOf("") }
-    LaunchedEffect(pairingPort) {
-        if (pairingPort > 0) {
-            pairingCodeInput = ""
-            showPairingCodeDialog = true
-        }
+    // 2026-12-01（用户要求）：通知栏搜不到配对时，通知里的「搜索不到配对」
+    // 按钮会带 showManualPairing=true 打开本页；只输入 6 位配对码，端口由
+    // AdbPairingService 当前发现的端口提供，不再让用户填端口。
+    var showManualPairingDialog by remember { mutableStateOf(showManualPairing) }
+    var manualPairingCode by remember { mutableStateOf("") }
+
+    if (showManualPairingDialog) {
+        AlertDialog(
+            onDismissRequest = { showManualPairingDialog = false },
+            title = { Text("输入配对码") },
+            text = {
+                Column {
+                    Text("在系统「无线调试 → 使用配对码配对设备」页面查看 6 位配对码，直接填到这里。")
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = manualPairingCode,
+                        onValueChange = { v -> manualPairingCode = v.filter { it.isDigit() }.take(6) },
+                        singleLine = true,
+                        label = { Text("6 位配对码") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = manualPairingCode.length == 6,
+                    onClick = {
+                        val p = AdbPairingService.pairingPort.value
+                        if (p !in 1..65535) {
+                            Toast.makeText(context, "配对端口已失效，请重新点击激活", Toast.LENGTH_LONG).show()
+                            return@TextButton
+                        }
+                        AdbPairingService.submitCode(context, p, manualPairingCode)
+                        showManualPairingDialog = false
+                        Toast.makeText(context, "已提交配对码，请稍候…", Toast.LENGTH_SHORT).show()
+                    }
+                ) { Text("开始配对") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showManualPairingDialog = false }) { Text("取消") }
+            }
+        )
     }
 
     // Android 17 (API 37) blocks local network access - and therefore all mDNS
@@ -181,44 +231,6 @@ internal fun StarterScreen(
         }
     }
 
-    if (showPairingCodeDialog && pairingPort > 0) {
-        AlertDialog(
-            onDismissRequest = { showPairingCodeDialog = false },
-            title = { Text("输入配对码") },
-            text = {
-                Column {
-                    Text("通知栏没有出现配对通知时，可在这里手动输入无线调试页面显示的 6 位配对码。")
-                    Spacer(Modifier.height(12.dp))
-                    OutlinedTextField(
-                        value = pairingCodeInput,
-                        onValueChange = { v ->
-                            pairingCodeInput = v.filter { it.isDigit() }.take(6)
-                        },
-                        singleLine = true,
-                        label = { Text("配对码") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = pairingCodeInput.length == 6,
-                    onClick = {
-                        AdbPairingService.submitCode(context, pairingPort, pairingCodeInput)
-                        showPairingCodeDialog = false
-                    }
-                ) {
-                    Text("确认")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showPairingCodeDialog = false }) {
-                    Text("取消")
-                }
-            }
-        )
-    }
-
     Scaffold(
         contentWindowInsets = WindowInsets(0),
         containerColor = MaterialTheme.colorScheme.background,
@@ -232,15 +244,6 @@ internal fun StarterScreen(
                     }
                 }
             )
-        },
-        floatingActionButton = {
-            if (pairingPort > 0) {
-                ExtendedFloatingActionButton(
-                    onClick = { showPairingCodeDialog = true },
-                    icon = { Icon(Icons.Filled.VpnKey, contentDescription = null) },
-                    text = { Text("输入配对码") }
-                )
-            }
         }
     ) { paddingValues ->
         Column(
@@ -262,6 +265,60 @@ internal fun StarterScreen(
                 errorMessage = errorMessage
             )
             Spacer(modifier = Modifier.height(12.dp))
+
+            // 2026-11-09（用户要求）：不再显示 PHOENIX 配对码。
+            // 现在 PHOENIX 打开无线调试后会直接连到我们的假 adbd，不需要用户配对；
+            // 配对码只保留在后台（服务端仍在跑），界面和通知都不再展示。
+            var wifiAdbOn by remember { mutableStateOf(true) }
+            LaunchedEffect(Unit) {
+                while (true) {
+                    wifiAdbOn = isWifiAdbEnabled(context)
+                    delay(1500)
+                }
+            }
+
+            // 2026-11-08（喵喵喵~）：走无线配对流的前提是系统「无线调试」开关打开。
+            // 之前页面上没有任何提示，用户只会看到配对失败/搜不到，然后把问题算到我们头上。
+            // 这里给一张操作指引卡，点击直接跳开发者选项。
+            if (!wifiAdbOn) {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            try {
+                                context.startActivity(
+                                    android.content.Intent(
+                                        android.provider.Settings
+                                            .ACTION_APPLICATION_DEVELOPMENT_SETTINGS
+                                    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            } catch (_: Throwable) {
+                                android.widget.Toast.makeText(
+                                    context, "请手动打开：设置 → 系统管理 → 开发者选项 → 无线调试",
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        },
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer
+                    )
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "无线调试未开启 → 点这里去开启",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "这条配对流程需要系统的「无线调试」开关处于打开状态；"
+                                + "打开后回到本页继续即可。",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+            }
 
             steps.forEachIndexed { index, step ->
                 // 跳过不需要的可选步骤
@@ -293,7 +350,7 @@ internal fun StarterScreen(
                             icon = step.icon,
                             status = step.status,
                             description = step.description,
-                            action = if (step.needsUserAction && step.status == StepStatus.RUNNING) {
+                            action = if (step.needsUserAction && (step.status == StepStatus.RUNNING || step.status == StepStatus.ERROR)) {
                                 { StepActionContent(step, viewModel, context) }
                             } else null
                         )
@@ -505,6 +562,9 @@ private fun StepActionContent(
         }
     }
 
+    // 2026-11-29（用户明确要求）：应用内不再提供任何配对码输入框。
+    // 配对码只能在系统通知栏的配对通知里输入。
+
     Column {
         Spacer(Modifier.height(12.dp))
 
@@ -638,6 +698,10 @@ private fun StepActionContent(
                 Button(
                     onClick = {
                         try {
+                            context.startService(AdbPairingService.startIntent(context))
+                        } catch (_: Throwable) {
+                        }
+                        try {
                             context.startActivity(
                                 Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
                                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
@@ -654,14 +718,16 @@ private fun StepActionContent(
                     Text(stringResource(R.string.open_wireless_debugging_settings), Modifier.padding(vertical = 4.dp))
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                if (hasNotificationPermission) {
+                    Spacer(modifier = Modifier.height(12.dp))
 
-                OutlinedButton(
-                    onClick = { viewModel.continueAfterSetup() },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = AppShape.shapes.cardMedium
-                ) {
-                    Text(stringResource(R.string.pairing_done_continue), Modifier.padding(vertical = 4.dp))
+                    OutlinedButton(
+                        onClick = { viewModel.continueAfterSetup() },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = AppShape.shapes.cardMedium
+                    ) {
+                        Text(stringResource(R.string.pairing_done_continue), Modifier.padding(vertical = 4.dp))
+                    }
                 }
             }
         }
@@ -1046,6 +1112,41 @@ internal class StarterViewModel(
     private val hasSecureSettings: Boolean = false
 ) : ViewModel() {
 
+    companion object {
+        // 2026-12-01（日志：管理器自动启动 + StellarHealth 自动恢复并发，
+        // 11859/12512 两个服务端互相覆盖）：激活流程全局互斥。
+        private val ACTIVATION_BUSY = java.util.concurrent.atomic.AtomicBoolean(false)
+        private const val PREFS_ACTIVATION = "activation_in_progress"
+
+        private fun setActivationBusy(context: Context, busy: Boolean) {
+            ACTIVATION_BUSY.set(busy)
+            val now = System.currentTimeMillis()
+            try {
+                val edit = StellarSettings.getPreferences().edit()
+                    .putBoolean(PREFS_ACTIVATION, busy)
+                if (busy) {
+                    edit.putLong("activation_started_at", now)
+                } else {
+                    edit.remove("activation_started_at")
+                }
+                edit.apply()
+            } catch (_: Throwable) {
+            }
+            // 2026-12-05：App 侧 ServerRestartManager 读取这个闸门，
+            // 激活期间禁止自动杀/重启服务端，避免两边抢 Binder。
+            try {
+                val shieldEdit = context.getSharedPreferences("shield_prefs", Context.MODE_PRIVATE).edit()
+                    .putBoolean("stellar_activation_in_progress", busy)
+                if (busy) shieldEdit.putLong("activation_started_at", now)
+                else shieldEdit.remove("activation_started_at")
+                shieldEdit.commit()
+            } catch (_: Throwable) {
+            }
+        }
+
+        fun isActivationBusy(): Boolean = ACTIVATION_BUSY.get()
+    }
+
     val canWriteSecureSettings: Boolean =
         hasSecureSettings ||
         ContextCompat.checkSelfPermission(
@@ -1104,14 +1205,61 @@ internal class StarterViewModel(
     private val adbWirelessHelper = AdbWirelessHelper()
     private var adbMdns: AdbMdns? = null
     private var detectedPort: Int = 0
+    private var wirelessRestartAttempted: Boolean = false
+
+    // 2026-12-01（真机日志：两个 app main 进程同时自动激活，starter 各自拉起
+    // 30455/31644）：ActivationBusy 只在本进程有效，这里再加跨进程文件锁。
+    private var activationLockChannel: java.nio.channels.FileChannel? = null
+    private var activationFileLock: java.nio.channels.FileLock? = null
+
+    private fun acquireActivationLock(): Boolean {
+        if (activationFileLock?.isValid == true) return true
+        return try {
+            val f = java.io.File(context.filesDir, "stellar_activation.lock")
+            val ch = java.io.RandomAccessFile(f, "rw").channel
+            val l = ch.tryLock()
+            if (l == null) {
+                ch.close()
+                false
+            } else {
+                activationLockChannel = ch
+                activationFileLock = l
+                true
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    // 2026-12-06（用户反馈：未检测到 ADB 端口后，点「开启无线调试」或「已开启，继续」
+    // 卡在 0/8、全部步骤“等待检测”）：
+    //   激活闸门（ACTIVATION_BUSY + 跨进程文件锁）只在 setSuccess / setError / retry /
+    //   onCleared 里释放；而「开启无线调试」之后是在**同一个激活流程**里再次调用
+    //   startProcess()。旧逻辑看到 ACTIVATION_BUSY 已经是 true，就当成“另一个激活在跑”
+    //   直接 return（还顺手 release 了文件锁），于是 initializeSteps() 刚摆好的 8 步
+    //   永远停在 PENDING——界面看起来就是卡死。
+    //   这里记录“闸门是本 ViewModel 自己拿到的”，自己持有就允许继续。
+    private var ownsActivation = false
+
+    private fun releaseActivationLock() {
+        try { activationFileLock?.release() } catch (_: Throwable) {}
+        try { activationLockChannel?.close() } catch (_: Throwable) {}
+        activationFileLock = null
+        activationLockChannel = null
+        ownsActivation = false
+    }
 
     // 2026-10-31：先启动再切端口。此前先 tcpip 切端口，部分 ROM 上
     // 新端口 adbd 尚未完成授权/重连就发启动命令，导致 Binder 永远不出现。
     private var pendingTcpipPort: Int = -1
     private var adbStartAttempts: Int = 0
+    private var rootStartAttempts: Int = 0
+    /** 2026-11-28：ADB 端口检测失败次数。第一次失败→提示开启无线调试；第二次仍失败→直接重新配对。 */
+    private var adbDetectFailures: Int = 0
     private var lastAdbHost: String = "127.0.0.1"
     private var lastAdbPort: Int = 0
     private var waitingForBinder: Boolean = false
+    private var waitJob: Job? = null
 
     private enum class PairingPhase { NONE, ENABLE_WIRELESS, PAIRING }
     private var pairingPhase = PairingPhase.NONE
@@ -1219,7 +1367,14 @@ internal class StarterViewModel(
                 updateStep(notificationStepIndex, StepStatus.COMPLETED, context.getString(R.string.notification_permission_granted))
                 val nextIndex = notificationStepIndex + 1
                 if (nextIndex < currentSteps.size) {
-                    updateStep(nextIndex, StepStatus.RUNNING, currentSteps[nextIndex].description, true)
+                    val next = currentSteps[nextIndex]
+                    val isPairing = next.title == context.getString(R.string.wireless_debugging_pairing)
+                    updateStep(
+                        nextIndex,
+                        StepStatus.RUNNING,
+                        if (isPairing) context.getString(R.string.pairing_instruction) else next.description,
+                        true
+                    )
                 }
             }
             if (atLeast30 && !needsLocalNetworkPermission()) startPairingService()
@@ -1228,11 +1383,12 @@ internal class StarterViewModel(
 
     @RequiresApi(Build.VERSION_CODES.R)
     private fun startPairingService() {
+        // 2026-11-29（用户定稿）：配对通知全部取消，改为普通服务静默搜索。
         val intent = AdbPairingService.startIntent(context)
         try {
-            context.startForegroundService(intent)
+            context.startService(intent)
         } catch (e: Throwable) {
-            Log.e(AppConstants.TAG, "启动前台服务失败", e)
+            Log.e(AppConstants.TAG, "启动配对服务失败", e)
         }
     }
 
@@ -1274,7 +1430,14 @@ internal class StarterViewModel(
                     startProcess()
                 }
                 PairingPhase.PAIRING -> {
-                    if (detectedPort > 0) {
+                    val paired = AdbPairingService.pairingState.value == 1
+                    if (paired && detectedPort <= 0) {
+                        // 2026-12-06：旧端口被重置后已清空，配对完成后重新检测端口。
+                        _outputLines.value = emptyList()
+                        _errorMessage.value = null
+                        pairingPhase = PairingPhase.NONE
+                        startDetection()
+                    } else if (detectedPort > 0 && paired) {
                         _outputLines.value = emptyList()
                         _errorMessage.value = null
                         val currentSteps = _steps.value
@@ -1287,12 +1450,20 @@ internal class StarterViewModel(
                         delay(300.milliseconds)
                         startAdbSteps()
                     } else {
+                        // 2026-12-01（日志：pairing failed EOFException 后 UI 仍写“配对完成”）：
+                        // 没有收到 AdbPairingService 的 success=true，绝不能继续。
                         _outputLines.value = emptyList()
                         _errorMessage.value = null
+                        val currentSteps = _steps.value
+                        val pairingStepIndex = currentSteps.indexOfFirst { it.title == context.getString(R.string.wireless_debugging_pairing) }
+                        if (pairingStepIndex >= 0) {
+                            updateStep(
+                                pairingStepIndex,
+                                StepStatus.ERROR,
+                                "配对未成功，请在通知栏重新输入配对码后再继续"
+                            )
+                        }
                         pairingPhase = PairingPhase.NONE
-                        initializeSteps()
-                        delay(300.milliseconds)
-                        startProcess()
                     }
                 }
                 PairingPhase.NONE -> {
@@ -1307,6 +1478,10 @@ internal class StarterViewModel(
     }
 
     fun retry() {
+        // 用户显式重试：允许打断上一次未正常收尾的激活。
+        ACTIVATION_BUSY.set(false)
+        setActivationBusy(context, false)
+        releaseActivationLock()
         viewModelScope.launch {
             _outputLines.value = emptyList()
             _errorMessage.value = null
@@ -1318,6 +1493,36 @@ internal class StarterViewModel(
     }
 
     private fun startProcess() {
+        if (!acquireActivationLock()) {
+            if (!ownsActivation) {
+                FullDiagnostics.log("START", "另一个进程正在激活，跳过本次 startProcess")
+                showActivationBusyElsewhere()
+                return
+            }
+        }
+        if (!ACTIVATION_BUSY.compareAndSet(false, true)) {
+            // 闸门已经是 true：如果正是本 ViewModel 自己持有的（用户在“未检测到端口”
+            // 后点「开启无线调试 / 已开启，继续」继续同一流程），必须放行；
+            // 只有真正的另一个激活流程才跳过。
+            if (!ownsActivation) {
+                FullDiagnostics.log("START", "已有激活流程在跑，跳过本次 startProcess")
+                releaseActivationLock()
+                showActivationBusyElsewhere()
+                return
+            }
+        } else {
+            ownsActivation = true
+        }
+        setActivationBusy(context, true)
+        // 2026-12-01（日志：Binder 已经连上，打开管理器仍自动检测/拉起新服务端）：
+        // 已有 Binder 就直接视为成功，不再检测端口/启动，避免无谓重启。
+        if (Stellar.pingBinder()) {
+            FullDiagnostics.log("START", "Binder 已就绪，跳过激活启动")
+            setSuccess()
+            return
+        }
+        rootStartAttempts = 0
+        adbStartAttempts = 0
         if (isRoot) {
             startRoot()
         } else {
@@ -1325,10 +1530,28 @@ internal class StarterViewModel(
         }
     }
 
+    /**
+     * 另一个激活流程占着闸门：给出可见提示 + 重试按钮。
+     * 旧逻辑这里是静默 return，界面会永远停在 0/8，用户只能杀进程。
+     */
+    private fun showActivationBusyElsewhere() {
+        viewModelScope.launch {
+            val message = "另一个激活流程正在进行，请稍后点击重试"
+            updateStep(0, StepStatus.ERROR, message)
+            _errorMessage.value = message
+        }
+    }
+
     @SuppressLint("StringFormatInvalid")
     private fun setSuccess() {
         FullDiagnostics.log("SUCCESS", "Binder ready, launch method=" + if (isRoot) "ROOT" else "ADB")
+        // 只有真正拿到 Binder 才提交解除停止闩锁；失败/取消会关闭显式闸门并保持停止态。
+        StellarSettings.clearUserStop(context)
+        setActivationBusy(context, false)
+        releaseActivationLock()
         waitingForBinder = false
+        waitJob?.cancel()
+        waitJob = null
         viewModelScope.launch {
             StellarSettings.setLastLaunchMethod(
                 if (isRoot) StellarSettings.LaunchMethod.ROOT
@@ -1383,14 +1606,40 @@ internal class StarterViewModel(
 
     private fun setError(error: Throwable, stepIndex: Int) {
         FullDiagnostics.log("ERROR", "step=$stepIndex error=${error.javaClass.name}: ${error.message}")
+        setActivationBusy(context, false)
+        releaseActivationLock()
         waitingForBinder = false
+        waitJob?.cancel()
+        waitJob = null
         viewModelScope.launch {
             updateStep(stepIndex, StepStatus.ERROR, error.message ?: context.getString(R.string.execution_failed))
             _errorMessage.value = error.message ?: context.getString(R.string.unknown_error)
         }
     }
 
+    override fun onCleared() {
+        setActivationBusy(context, false)
+        releaseActivationLock()
+        super.onCleared()
+    }
+
     @SuppressLint("StringFormatInvalid")
+    /** 2026-11-28：旧版本可能把系统无线调试写成 0，激活前尝试恢复一次。 */
+    private fun ensureWirelessDebuggingOn() {
+        try {
+            val cr = context.contentResolver
+            val on = Settings.Global.getInt(cr, "adb_wifi_enabled", 0) == 1
+            if (!on) {
+                Settings.Global.putInt(cr, "adb_wifi_enabled", 1)
+                Settings.Global.putInt(cr, Settings.Global.ADB_ENABLED, 1)
+                Settings.Global.putLong(cr, "adb_allowed_connection_time", 0L)
+                FullDiagnostics.log("DETECT", "已自动恢复 adb_wifi_enabled=1")
+            }
+        } catch (t: Throwable) {
+            FullDiagnostics.log("DETECT", "恢复无线调试失败: ${t.javaClass.simpleName}: ${t.message}")
+        }
+    }
+
     private fun startDetection() {
         FullDiagnostics.log("DETECT", "startDetection isRoot=$isRoot host=$host port=$port")
         viewModelScope.launch(Dispatchers.IO) {
@@ -1398,10 +1647,43 @@ internal class StarterViewModel(
                 updateStep(0, StepStatus.RUNNING, context.getString(R.string.detecting_adb_port))
             }
 
+            // 2026-11-28：旧版本可能把系统无线调试写成关闭（adb_wifi_enabled=0），
+            // 重启后仍然保持 0，表现就是“一直检测不到端口 / 配对搜不到”。
+            ensureWirelessDebuggingOn()
+            val adbWifiOn = try {
+                Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0) == 1
+            } catch (_: Throwable) {
+                true
+            }
+            if (!adbWifiOn) {
+                launch(Dispatchers.Main) {
+                    updateStep(0, StepStatus.WARNING,
+                        "系统「无线调试」当前是关闭的，请先手动开启后再检测端口")
+                    showEnableWirelessAdbStep()
+                }
+                return@launch
+            }
+
+            // 设置值可能残留为1但系统无线 adbd 实际没监听（mDNS 也无记录）；做一次 0→1 让它重新监听。
+            if (!wirelessRestartAttempted) {
+                wirelessRestartAttempted = true
+                try {
+                    FullDiagnostics.log("DETECT", "强制重启系统无线调试以恢复 adbd 监听")
+                    Settings.Global.putInt(context.contentResolver, "adb_wifi_enabled", 0)
+                    Thread.sleep(700)
+                    Settings.Global.putInt(context.contentResolver, "adb_wifi_enabled", 1)
+                    Thread.sleep(2500)
+                    FullDiagnostics.log("DETECT", "系统无线调试已重新打开")
+                } catch (t: Throwable) {
+                    FullDiagnostics.log("DETECT", "重启系统无线调试失败: ${t.javaClass.simpleName}")
+                }
+            }
+
             val preferences = StellarSettings.getPreferences()
-            val tcpipPortEnabled = preferences.getBoolean(StellarSettings.TCPIP_PORT_ENABLED, true)
-            val customPort = preferences.getString(StellarSettings.TCPIP_PORT, "")?.toIntOrNull()
-            val hasValidCustomPort = tcpipPortEnabled && customPort != null && customPort in 1..65535
+            // 2026-11-28：不再清空用户配置的 TCPIP_PORT（设置页仍可配置；
+            // 端口切换已由 shouldChangePort=false 禁用，旧值不会再影响激活）。
+            val hasValidCustomPort = false
+            val customPort = -1
             val systemPort = EnvironmentUtils.getAdbTcpPort()
 
             if (hasValidCustomPort) {
@@ -1432,9 +1714,27 @@ internal class StarterViewModel(
                 }
             }
 
+            // 部分 vivo/Android14 ROM 的无线调试 mDNS 不返回 TLS_CONNECT（配对能搜到但端口扫不到）。
+            // 从本机 adbd(uid=2000) 监听端口兜底，并仍用 ADB TLS 连接校验已配对，避免连到假端点。
+            val localAdbdPorts = adbWirelessHelper.discoverLocalAdbdPorts()
+            FullDiagnostics.log("ADB-PERM", "local adbd candidates=$localAdbdPorts")
+            for (candidate in localAdbdPorts) {
+                if (candidate == systemPort) continue
+                if (adbWirelessHelper.hasAdbPermission(host ?: "127.0.0.1", candidate)) {
+                    detectedPort = candidate
+                    launch(Dispatchers.Main) {
+                        updateStep(0, StepStatus.COMPLETED, context.getString(R.string.port_available, candidate))
+                        updateStep(1, StepStatus.COMPLETED, context.getString(R.string.already_paired))
+                        delay(300.milliseconds)
+                        startAdbSteps()
+                    }
+                    return@launch
+                }
+            }
+
             if (atLeast30) {
                 launch(Dispatchers.Main) {
-                    startMdnsDetection(hasValidCustomPort, customPort ?: -1)
+                    startMdnsDetection(hasValidCustomPort, customPort)
                 }
             } else {
                 launch(Dispatchers.Main) {
@@ -1484,10 +1784,16 @@ internal class StarterViewModel(
                 if (!handled) {
                     handled = true
                     updateStep(0, StepStatus.WARNING, context.getString(R.string.no_port_detected))
-                    showEnableWirelessAdbStep()
+                    adbDetectFailures++
+                    if (adbDetectFailures >= 2) {
+                        // 第二次仍未检测到 ADB 端口 → 直接进入重新配对。
+                        showPairingSteps()
+                    } else {
+                        showEnableWirelessAdbStep()
+                    }
                 }
             },
-            maxRefreshCount = 3,
+            maxRefreshCount = 16,
             onPermissionRequired = {
                 if (!handled && needsLocalNetworkPermission()) {
                     handled = true
@@ -1498,6 +1804,29 @@ internal class StarterViewModel(
                 }
             }
         ).apply { start() }
+
+        // 2026-11-08（用户要求）：激活内置特权时第一步是检测 ADB 端口，加一个硬超时。
+        // 2026-11-28（用户定稿）：超时从 6 秒改为 10 秒；第一次失败提示开启无线调试，
+        // 第二次仍失败就直接进入重新配对。
+        viewModelScope.launch(Dispatchers.Main) {
+            delay(10_000)
+            if (!handled) {
+                handled = true
+                adbMdns?.stop()
+                adbMdns = null
+                updateStep(
+                    0,
+                    StepStatus.WARNING,
+                    "10 秒内未检测到 ADB 端口，已跳过检测，继续下一步"
+                )
+                adbDetectFailures++
+                if (adbDetectFailures >= 2) {
+                    showPairingSteps()
+                } else {
+                    showEnableWirelessAdbStep()
+                }
+            }
+        }
     }
 
     private fun showEnableWirelessAdbStep() {
@@ -1506,7 +1835,8 @@ internal class StarterViewModel(
             title = context.getString(R.string.enable_wireless_debugging),
             icon = Icons.Filled.WifiOff,
             status = StepStatus.RUNNING,
-            description = context.getString(R.string.enable_wireless_debugging_hint),
+            description = context.getString(R.string.enable_wireless_debugging_hint)
+                    + "\n若一直检测不到端口：把系统「无线调试」关掉再重新打开即可恢复，无需重启手机。",
             needsUserAction = true
         ))
         _currentStepIndex.value = 1
@@ -1524,29 +1854,36 @@ internal class StarterViewModel(
             icon = Icons.Filled.Notifications,
             status = if (hasPermission) StepStatus.COMPLETED else StepStatus.WARNING,
             description = if (hasPermission) context.getString(R.string.notification_permission_granted) else context.getString(R.string.notification_permission_required),
-            needsUserAction = !hasPermission,
-            isOptional = true
+            needsUserAction = !hasPermission
         ))
 
         insertStep(2, StepData(
             title = context.getString(R.string.wireless_debugging_pairing),
             icon = Icons.Filled.QrCode,
-            status = StepStatus.RUNNING,
-            description = context.getString(R.string.pairing_instruction),
-            needsUserAction = true
+            status = if (hasPermission) StepStatus.RUNNING else StepStatus.PENDING,
+            description = if (hasPermission) context.getString(R.string.pairing_instruction)
+            else "请先在上一步授予通知权限，授权后才会开始无线调试配对",
+            needsUserAction = hasPermission
         ))
 
-        _currentStepIndex.value = 2
+        _currentStepIndex.value = if (hasPermission) 2 else 1
 
-        // The pairing service also relies on mDNS, so it needs the local
-        // network grant as well.
-        if (atLeast30 && !needsLocalNetworkPermission()) {
+        // 2026-12-05：没有通知权限时不能开始配对；配对码只会在通知栏显示，
+        // 跳过权限会让用户根本无法输入 6 位配对码。
+        if (hasPermission && atLeast30 && !needsLocalNetworkPermission()) {
             startPairingService()
         }
     }
 
-    private fun startAdbSteps() {
+    private fun startAdbSteps(forceRestart: Boolean = false) {
         FullDiagnostics.log("ADB", "startAdbSteps detectedPort=$detectedPort")
+        // 端口检测期间 Binder 可能已经恢复：不要再启动第二个服务端。
+        val binderPing = Stellar.pingBinder()
+        if (binderPing && !forceRestart) {
+            FullDiagnostics.log("ADB", "Binder 已就绪，取消本次 ADB 启动")
+            setSuccess()
+            return
+        }
         val connectIndex = _steps.value.indexOfFirst { it.title == context.getString(R.string.connect_adb_service) }
         if (connectIndex >= 0) {
             updateStep(connectIndex, StepStatus.RUNNING, context.getString(R.string.connecting_ellipsis))
@@ -1562,20 +1899,33 @@ internal class StarterViewModel(
             addOutputLine("先用当前端口 ${detectedPort} 启动服务，Binder 就绪后再切换到 ${pendingTcpipPort}...")
         }
         adbStartAttempts = 0
-        startAdbConnection(targetHost, detectedPort)
+        // 2026-11-30（用户反馈“开启后总是掉特权”）：首次激活不再因为本进程暂时
+        // 没有 Binder 就 --restart。App 刚启动/进程重启时 binder 还没投递，此时
+        // 强杀会误伤健康服务端。只有等待 Binder 超时后的重试才强制重启。
+        val needRestart = LaunchRecoveryPolicy.shouldForceRestart(forceRestart, binderPing)
+        if (needRestart) {
+            FullDiagnostics.log("ADB", "当前无可用 Binder，本次启动使用 --restart")
+        }
+        startAdbConnection(targetHost, detectedPort, forceRestart = needRestart)
     }
 
-    private fun startAdbConnection(host: String, port: Int) {
+    private fun startAdbConnection(host: String, port: Int, forceRestart: Boolean = false) {
         lastAdbHost = host
         lastAdbPort = port
         adbStartAttempts++
-        FullDiagnostics.log("ADB", "startAdbConnection attempt=$adbStartAttempts host=$host port=$port")
-        addOutputLine("Connecting to $host:$port...")
+        FullDiagnostics.log("ADB", "startAdbConnection attempt=$adbStartAttempts host=$host port=$port forceRestart=$forceRestart")
+        addOutputLine("Connecting to $host:$port..." + if (forceRestart) "（强制重启服务端）" else "")
+        // 先挂 Binder 监听：服务端通常 1~3 秒就投递成功，不能等后台 shell 的收尾 sleep 全部结束才显示成功。
+        waitForService()
         adbWirelessHelper.startStellarViaAdb(
-            host = host, port = port, coroutineScope = viewModelScope,
+            host = host, port = port, coroutineScope = viewModelScope, forceRestart = forceRestart,
             onOutput = { output ->
-                addOutputLine(output)
+                if (_isCompleted.value) return@startStellarViaAdb
+                val visibleOutput = StartupLogPolicy.filterOutput(output, Stellar.pingBinder())
+                if (visibleOutput.isEmpty()) return@startStellarViaAdb
+                addOutputLine(visibleOutput)
                 viewModelScope.launch(Dispatchers.Main) {
+                    if (_isCompleted.value) return@launch
                     val steps = _steps.value
                     val connectIndex = steps.indexOfFirst { it.title == context.getString(R.string.connect_adb_service) }
                     val verifyIndex = steps.indexOfFirst { it.title == context.getString(R.string.verify_connection) }
@@ -1596,6 +1946,26 @@ internal class StarterViewModel(
                                 updateStep(verifyIndex, StepStatus.COMPLETED, context.getString(R.string.verification_passed))
                             }
                             if (checkIndex >= 0) updateStep(checkIndex, StepStatus.RUNNING, context.getString(R.string.checking_ellipsis))
+                            // 2026-11-28（用户真机反馈：服务其实已连上，UI 却一直卡在“检查现有服务”转圈）：
+                            // 服务已在运行时脚本不会再输出“启动服务进程”，这里加一个看门狗，
+                            // 3 秒内没有后续进度就直接推进到“等待 Binder”。
+                            launch {
+                                delay(3000.milliseconds)
+                                val cur = _steps.value
+                                val ci = cur.indexOfFirst { it.title == context.getString(R.string.check_existing_service) }
+                                val si = cur.indexOfFirst { it.title == context.getString(R.string.start_service_process) }
+                                val bi = cur.indexOfFirst { it.title == context.getString(R.string.wait_binder_response) }
+                                if (ci >= 0 && cur[ci].status == StepStatus.RUNNING &&
+                                    (bi < 0 || (cur[bi].status != StepStatus.RUNNING &&
+                                            cur[bi].status != StepStatus.COMPLETED))) {
+                                    updateStep(ci, StepStatus.COMPLETED, context.getString(R.string.completed))
+                                    if (si >= 0) updateStep(si, StepStatus.COMPLETED, context.getString(R.string.completed))
+                                    if (bi >= 0) {
+                                        updateStep(bi, StepStatus.RUNNING, context.getString(R.string.waiting_response))
+                                        waitForService()
+                                    }
+                                }
+                            }
                         }
                         output.contains("启动服务进程") -> {
                             if (checkIndex >= 0) updateStep(checkIndex, StepStatus.COMPLETED, context.getString(R.string.completed))
@@ -1626,10 +1996,35 @@ internal class StarterViewModel(
                         }
                     }
 
-                    output.lines().forEach { line ->
+                    visibleOutput.lines().forEach { line ->
                         val trimmedLine = line.trim()
                         if (trimmedLine.startsWith("错误：")) {
-                            setError(Exception(trimmedLine.substringAfter("错误：").trim()), _currentStepIndex.value)
+                            val msg = trimmedLine.substringAfter("错误：").trim()
+                            if (StartupLogPolicy.isRecoverableLaunchRace(msg, Stellar.pingBinder())) {
+                                FullDiagnostics.log("START", "忽略已被 Binder 就绪覆盖的瞬时启动错误: $msg")
+                            } else if (msg.contains("Connection reset", ignoreCase = true) ||
+                                msg.contains("Connection refused", ignoreCase = true) ||
+                                msg.contains("EOF", ignoreCase = true)) {
+                                // 旧端口失效，清掉后重新检测。
+                                detectedPort = 0
+                                val pairingStepIndex = _steps.value.indexOfFirst {
+                                    it.title == context.getString(R.string.wireless_debugging_pairing)
+                                }
+                                if (pairingStepIndex >= 0) {
+                                    pairingPhase = PairingPhase.PAIRING
+                                    updateStep(
+                                        pairingStepIndex,
+                                        StepStatus.ERROR,
+                                        context.getString(R.string.pairing_failed_retry),
+                                        needsUserAction = true
+                                    )
+                                    _errorMessage.value = null
+                                } else {
+                                    setError(Exception(msg), _currentStepIndex.value)
+                                }
+                            } else {
+                                setError(Exception(msg), _currentStepIndex.value)
+                            }
                         }
                     }
                 }
@@ -1641,8 +2036,14 @@ internal class StarterViewModel(
                     val needsPairing = error is SSLException ||
                         error is ConnectException ||
                         error is SocketTimeoutException ||
-                        error is EOFException
+                        error is SocketException ||
+                        error is EOFException ||
+                        error is IllegalStateException ||
+                        (error.message ?: "").contains("Connection reset", ignoreCase = true) ||
+                        (error.message ?: "").contains("Connection refused", ignoreCase = true)
                     if (needsPairing) {
+                        // 旧端口已失效，清掉缓存；配对完成后重新检测端口。
+                        detectedPort = 0
                         // 配对失败，回到配对步骤
                         val pairingStepIndex = _steps.value.indexOfFirst { it.title == context.getString(R.string.wireless_debugging_pairing) }
                         if (pairingStepIndex >= 0) {
@@ -1663,18 +2064,25 @@ internal class StarterViewModel(
                 viewModelScope.launch(Dispatchers.Main) {
                     val steps = _steps.value
                     val binderIndex = steps.indexOfFirst { it.title == context.getString(R.string.wait_binder_response) }
-                    if (binderIndex >= 0 && steps[binderIndex].status != StepStatus.RUNNING &&
-                        steps[binderIndex].status != StepStatus.COMPLETED) {
-                        val connectIndex = steps.indexOfFirst { it.title == context.getString(R.string.connect_adb_service) }
-                        val verifyIndex = steps.indexOfFirst { it.title == context.getString(R.string.verify_connection) }
-                        val checkIndex = steps.indexOfFirst { it.title == context.getString(R.string.check_existing_service) }
-                        val startIndex = steps.indexOfFirst { it.title == context.getString(R.string.start_service_process) }
+                    val connectIndex = steps.indexOfFirst { it.title == context.getString(R.string.connect_adb_service) }
+                    val verifyIndex = steps.indexOfFirst { it.title == context.getString(R.string.verify_connection) }
+                    val checkIndex = steps.indexOfFirst { it.title == context.getString(R.string.check_existing_service) }
+                    val startIndex = steps.indexOfFirst { it.title == context.getString(R.string.start_service_process) }
 
-                        if (connectIndex >= 0) updateStep(connectIndex, StepStatus.COMPLETED, context.getString(R.string.connection_success))
-                        if (verifyIndex >= 0) updateStep(verifyIndex, StepStatus.COMPLETED, context.getString(R.string.verification_passed))
-                        if (checkIndex >= 0) updateStep(checkIndex, StepStatus.COMPLETED, context.getString(R.string.completed))
-                        if (startIndex >= 0) updateStep(startIndex, StepStatus.COMPLETED, context.getString(R.string.completed))
+                    // 2026-11-28（用户真机反馈）：只要 ADB 启动命令成功返回，就认为
+                    // 连接/校验/检查/启动全部完成——即使服务本来就在运行、没有输出
+                    // “启动服务进程”，也不能把“检查现有服务”永远留在 RUNNING 转圈。
+                    if (connectIndex >= 0) updateStep(connectIndex, StepStatus.COMPLETED, context.getString(R.string.connection_success))
+                    if (verifyIndex >= 0) updateStep(verifyIndex, StepStatus.COMPLETED, context.getString(R.string.verification_passed))
+                    if (checkIndex >= 0) updateStep(checkIndex, StepStatus.COMPLETED, context.getString(R.string.completed))
+                    if (startIndex >= 0) updateStep(startIndex, StepStatus.COMPLETED, context.getString(R.string.completed))
+
+                    if (binderIndex >= 0 &&
+                        steps[binderIndex].status != StepStatus.RUNNING &&
+                        steps[binderIndex].status != StepStatus.COMPLETED) {
                         updateStep(binderIndex, StepStatus.RUNNING, context.getString(R.string.waiting_response))
+                    }
+                    if (!_isCompleted.value) {
                         waitForService()
                     }
                 }
@@ -1682,7 +2090,7 @@ internal class StarterViewModel(
         )
     }
 
-    private fun startRoot() {
+    private fun startRoot(forceRestart: Boolean = false) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 launch(Dispatchers.Main) {
@@ -1704,8 +2112,9 @@ internal class StarterViewModel(
                     updateStep(1, StepStatus.RUNNING, context.getString(R.string.checking_ellipsis))
                 }
 
-                addOutputLine("$ ${Starter.internalCommand}")
-                Shell.cmd(Starter.internalCommand).to(object : CallbackList<String?>() {
+                val rootCommand = if (forceRestart) Starter.restartCommand else Starter.internalCommand
+                addOutputLine("$ $rootCommand")
+                Shell.cmd(rootCommand).to(object : CallbackList<String?>() {
                     override fun onAddElement(line: String?) {
                         line?.let {
                             addOutputLine(it)
@@ -1713,6 +2122,19 @@ internal class StarterViewModel(
                                 when {
                                     it.contains("检查现有服务") || it.contains("终止现有服务") -> {
                                         updateStep(1, StepStatus.RUNNING, context.getString(R.string.checking_ellipsis))
+                                        // 2026-11-28：服务已在运行时可能没有后续输出，看门狗避免一直转圈。
+                                        launch {
+                                            delay(3000.milliseconds)
+                                            val cur = _steps.value
+                                            if (cur.size > 3 && cur[1].status == StepStatus.RUNNING &&
+                                                cur[3].status != StepStatus.RUNNING &&
+                                                cur[3].status != StepStatus.COMPLETED) {
+                                                updateStep(1, StepStatus.COMPLETED, context.getString(R.string.completed))
+                                                updateStep(2, StepStatus.COMPLETED, context.getString(R.string.completed))
+                                                updateStep(3, StepStatus.RUNNING, context.getString(R.string.waiting_response))
+                                                waitForService()
+                                            }
+                                        }
                                     }
                                     it.contains("启动服务进程") -> {
                                         updateStep(1, StepStatus.COMPLETED, context.getString(R.string.completed))
@@ -1760,7 +2182,7 @@ internal class StarterViewModel(
     private fun waitForService() {
         if (waitingForBinder) return
         waitingForBinder = true
-        viewModelScope.launch {
+        waitJob = viewModelScope.launch {
             var binderReceived = false
             val listener = object : Stellar.OnBinderReceivedListener {
                 override fun onBinderReceived() {
@@ -1772,6 +2194,7 @@ internal class StarterViewModel(
                 }
             }
             Stellar.addBinderReceivedListener(listener)
+            try {
 
             if (Stellar.pingBinder()) {
                 binderReceived = true
@@ -1780,7 +2203,7 @@ internal class StarterViewModel(
                 return@launch
             }
 
-            val maxWaitTime = 25000L
+            val maxWaitTime = 40000L
             val checkInterval = 300L
             var elapsed = 0L
 
@@ -1809,15 +2232,40 @@ internal class StarterViewModel(
             if (!binderReceived) {
                 FullDiagnostics.log("WAIT", "TIMEOUT after ${maxWaitTime}ms; adbStartAttempts=$adbStartAttempts")
                 Stellar.removeBinderReceivedListener(listener)
-                // 2026-10-31：等待超时后自动用当前端口重试启动，最多 3 次。
-                // ROM 刚切完端口/adbd 短暂未就绪时，单次启动很容易失败。
-                if (!isRoot && !_isCompleted.value && adbStartAttempts < 3) {
-                    addOutputLine("等待 Binder 超时，重试启动服务端（第 ${adbStartAttempts + 1}/3 次）...")
+                // 2026-11-28：先确认 ADB 端口是否还活着。部分 ROM（vivo Android 16）
+                // 在重试期间会换端口/关闭无线调试，继续用旧端口只会报“端口超时”。
+                val portStillOk = if (!isRoot) {
+                    withContext(Dispatchers.IO) {
+                        try {
+                            adbWirelessHelper.hasAdbPermission(lastAdbHost, lastAdbPort)
+                        } catch (_: Throwable) {
+                            false
+                        }
+                    }
+                } else true
+
+                if (!portStillOk) {
+                    addOutputLine("ADB 端口 $lastAdbPort 已不可用，重新检测端口...")
                     waitingForBinder = false
-                    startAdbConnection(lastAdbHost, lastAdbPort)
+                    startDetection()
+                } else if (isRoot && !_isCompleted.value && rootStartAttempts < 3) {
+                    // 2026-11-30：root 路径原来超时后直接报错，僵尸服务端会一直复用。
+                    // 这里补上与 ADB 相同的强制重启重试。
+                    rootStartAttempts++
+                    addOutputLine("等待 Binder 超时，强制重启服务端（第 $rootStartAttempts/3 次）...")
+                    waitingForBinder = false
+                    startRoot(forceRestart = true)
+                } else if (!isRoot && !_isCompleted.value && adbStartAttempts < 3) {
+                    // 2026-10-31：等待超时后自动用当前端口重试启动，最多 3 次。
+                    addOutputLine("等待 Binder 超时，强制重启服务端（第 ${adbStartAttempts + 1}/3 次）...")
+                    waitingForBinder = false
+                    startAdbConnection(lastAdbHost, lastAdbPort, forceRestart = true)
                 } else {
                     setError(Exception(context.getString(R.string.error_wait_service_timeout)), if (isRoot) 3 else 6)
                 }
+            }
+            } finally {
+                Stellar.removeBinderReceivedListener(listener)
             }
         }
     }

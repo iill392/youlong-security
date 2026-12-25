@@ -246,6 +246,40 @@ class AdbKey(private val adbKeyStore: AdbKeyStore, name: String) {
         sslContext.init(arrayOf(keyManager), arrayOf(trustManager), SecureRandom())
         sslContext
     }
+
+    /**
+     * PHOENIX ADB fake pairing server 使用：同一张 RSA 证书作为 TLS 服务端证书。
+     * 客户端的 trustManager 接受任意自签名证书，因此不需要 CA。
+     */
+    private val serverKeyManager
+        get() = object : X509ExtendedKeyManager() {
+            private val alias = "server"
+
+            override fun chooseServerAlias(keyType: String, issuers: Array<out Principal>?, socket: Socket?): String? {
+                return if (keyType == "RSA") alias else null
+            }
+
+            override fun getCertificateChain(alias: String?): Array<X509Certificate>? {
+                return if (alias == this.alias) arrayOf(certificate) else null
+            }
+
+            override fun getPrivateKey(alias: String?): PrivateKey? {
+                return if (alias == this.alias) privateKey else null
+            }
+
+            override fun chooseClientAlias(keyTypes: Array<out String>, issuers: Array<out Principal>?, socket: Socket?): String? = null
+
+            override fun getClientAliases(keyType: String?, issuers: Array<out Principal>?): Array<String>? = null
+
+            override fun getServerAliases(keyType: String, issuers: Array<out Principal>?): Array<String>? = arrayOf(alias)
+        }
+
+    @delegate:RequiresApi(Build.VERSION_CODES.R)
+    val serverSslContext: SSLContext by lazy {
+        val sslContext = SSLContext.getInstance("TLSv1.3")
+        sslContext.init(arrayOf(serverKeyManager), arrayOf(trustManager), SecureRandom())
+        sslContext
+    }
 }
 
 interface AdbKeyStore {

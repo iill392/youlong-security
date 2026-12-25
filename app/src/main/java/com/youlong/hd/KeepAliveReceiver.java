@@ -1,3 +1,4 @@
+// 守护逻辑
 package com.youlong.hd;
 
 import android.app.ActivityManager;
@@ -10,36 +11,58 @@ import android.util.Log;
 
 import androidx.core.content.ContextCompat;
 
-/**
- * 保活闹钟接收器
- * ==========================================================================
- * 2026-10 强化（用户需求：LMK 清除不掉的闹钟自启动）
- * --------------------------------------------------------------------------
- * 旧实现只有 BootReceiver 在开机时排一个 2 分钟的不精确重复闹钟，
- * 一旦用户升级安装 / 闹钟被系统清掉 / 进程被 LMK 回收，就再也没有下一次。
- *
- * 现在：
- *   · 由 {@link KeepAliveAlarm} 排「一次性精确闹钟 + 触发后重新排下一次」的链，
- *     任何一次触发（哪怕进程刚被 LMK 杀过）都会把下一次排上，链不会断；
- *   · 收到闹钟后先拿 10 秒 WakeLock，保证启动前台服务的动作做完；
- *   · ProtectService / ForegroundService 谁没在跑就拉谁（双进程一起兜底）；
- *   · 顺带把下一次闹钟排上，再退出。
- * ==========================================================================
- */
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 public class KeepAliveReceiver extends BroadcastReceiver {
 
     private static final String TAG = "KeepAliveReceiver";
 
+    
+    private static volatile long sLastServiceStartAt = 0L;
+    private static final long SERVICE_START_MIN_INTERVAL_MS = 8_000L;
+
     @Override
     public void onReceive(Context context, Intent intent) {
+        
+        
+        boolean forceProbe = intent != null
+                && SelfDefenseReviveReceiver.ACTION_REVIVE.equals(intent.getAction());
+        startGuard(context, forceProbe);
+    }
+
+    
+
+
+
+
+
+    static void startGuard(Context context) {
+        startGuard(context, false);
+    }
+
+    static void startGuard(Context context, boolean forceProbe) {
         SharedPreferences prefs = context.getSharedPreferences("shield_prefs", Context.MODE_PRIVATE);
         boolean protectOn = prefs.getBoolean("protect_on", false);
         boolean shakeOn = prefs.getBoolean("shake_trigger_on", false);
         boolean volumeOn = prefs.getBoolean("volume_trigger_on", false);
-        // 2026-10：自动拦截独立于实时守护运行，也要被保活
+        
         boolean autoBlockOn = prefs.getBoolean("auto_block_on", true);
 
-        // 用户已关闭全部守护 → 不再重启，也不再排闹钟
+        
         if (!protectOn && !shakeOn && !volumeOn && !autoBlockOn) {
             Log.i(TAG, "守护已全部关闭，保活闹钟不再续期");
             KeepAliveAlarm.cancel(context);
@@ -56,21 +79,105 @@ public class KeepAliveReceiver extends BroadcastReceiver {
         } catch (Throwable ignored) {}
 
         try {
-            // ① 先把下一次闹钟排上（先排再拉服务：即使后面启动服务失败，链也不会断）
+            
             KeepAliveAlarm.schedule(context);
 
-            // ② 主守护服务
-            if (!isServiceRunning(context, ProtectService.class)) {
+            
+            
+            
+            
+            boolean fresh = System.currentTimeMillis() - sLastServiceStartAt
+                    >= SERVICE_START_MIN_INTERVAL_MS;
+            boolean startedAny = false;
+            boolean probeStarted = false;
+
+            
+            if (!isServiceRunning(context, ProtectService.class) && fresh) {
                 Log.w(TAG, "ProtectService 已停止，自动重启...");
-                Intent si = new Intent(context, ProtectService.class);
-                ContextCompat.startForegroundService(context, si);
+                try {
+                    if (protectOn) {
+                        ContextCompat.startForegroundService(context,
+                                new Intent(context, ProtectService.class));
+                    } else {
+                        context.startService(new Intent(context, ProtectService.class));
+                    }
+                    startedAny = true;
+                } catch (Throwable tr) {
+                    Log.w(TAG, "拉起 ProtectService 失败", tr);
+                }
             }
 
-            // ③ 哨兵进程（双进程守护）
-            if (!isServiceRunning(context, ForegroundService.class)) {
-                Log.w(TAG, "ForegroundService 已停止，自动重启...");
-                Intent fi = new Intent(context, ForegroundService.class);
-                ContextCompat.startForegroundService(context, fi);
+            
+            if (protectOn) {
+                if (!isServiceRunning(context, ForegroundService.class) && fresh) {
+                    Log.w(TAG, "ForegroundService 已停止，自动重启...");
+                    try {
+                        ContextCompat.startForegroundService(context,
+                                new Intent(context, ForegroundService.class));
+                        startedAny = true;
+                    } catch (Throwable tr) {
+                        
+                        Log.w(TAG, "拉起 ForegroundService 失败", tr);
+                    }
+                }
+            } else {
+                try {
+                    context.stopService(new Intent(context, ForegroundService.class));
+                } catch (Throwable ignored) {}
+            }
+            
+            
+            
+            
+            if (protectOn || autoBlockOn) {
+                
+                
+                boolean stellarReady;
+                try {
+                    stellarReady = StellarUtils.isStellarAvailable()
+                            && StellarUtils.hasStellarPermission();
+                } catch (Throwable t) {
+                    stellarReady = false;
+                }
+                
+                
+                
+                
+                
+                
+                boolean probeMissing = forceProbe
+                        || !isServiceRunning(context, PhoenixProbeService.class)
+                        || !probeAlive(context);
+                
+                
+                
+                
+                
+                if (stellarReady && serverVersionMatches(context) && probeMissing
+                        && (forceProbe || fresh) && !stellarUserStopped(context)) {
+                    Log.w(TAG, "PhoenixProbeService 已停止，自动重启...");
+                    try {
+                        context.startService(new Intent(context, PhoenixProbeService.class));
+                        startedAny = true;
+                        probeStarted = true;
+                    } catch (Throwable ignored) {
+                    }
+                }
+                
+                
+                
+                if (!probeStarted && !stellarUserStopped(context) && privilegeWanted(context)) {
+                    KeepAliveAlarm.scheduleFast(context, 20_000L);
+                }
+            }
+            if (startedAny) sLastServiceStartAt = System.currentTimeMillis();
+            else if (!isServiceRunning(context, ProtectService.class)
+                    || !isServiceRunning(context, PhoenixProbeService.class)) {
+                
+                
+                
+                Log.w(TAG, "服务没起来（可能被后台限制），20 秒后补一次");
+                KeepAliveAlarm.scheduleFast(context, 20_000L);
             }
         } catch (Throwable tr) {
             Log.e(TAG, "保活唤醒处理失败", tr);
@@ -81,7 +188,84 @@ public class KeepAliveReceiver extends BroadcastReceiver {
         }
     }
 
-    private boolean isServiceRunning(Context ctx, Class<?> serviceClass) {
+    
+    private static boolean privilegeWanted(Context ctx) {
+        try {
+            android.content.SharedPreferences sp = StellarUtils.managerPrefs(ctx);
+            if (sp == null) return false;
+            String m = sp.getString("last_launch_method", "UNKNOWN");
+            return "ADB".equals(m) || "ROOT".equals(m);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    
+    private static boolean stellarUserStopped(Context ctx) {
+        return SelfDefense.isUserStopped(ctx);
+    }
+
+    
+
+
+
+
+
+
+    private static boolean serverVersionMatches(Context ctx) {
+        try {
+            android.content.pm.PackageInfo pi = ctx.getPackageManager()
+                    .getPackageInfo(ctx.getPackageName(), 0);
+            long app = android.os.Build.VERSION.SDK_INT >= 28
+                    ? pi.getLongVersionCode() : pi.versionCode;
+            java.io.File dir = ctx.getExternalFilesDir(null);
+            if (dir == null) return false;
+            java.io.File f = new java.io.File(dir, "server_version");
+            if (!f.isFile()) return false;
+            byte[] buf = new byte[(int) Math.min(f.length(), 64)];
+            try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+                int n = in.read(buf);
+                if (n <= 0) return false;
+                return new String(buf, 0, n, "UTF-8").trim().equals(String.valueOf(app));
+            }
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    
+
+
+
+
+    private static boolean probeAlive(Context ctx) {
+        try {
+            java.io.File dir = ctx.getExternalFilesDir(null);
+            if (dir == null) return false;
+            java.io.File hb = new java.io.File(dir, "probe_heartbeat");
+            return hb.exists() && System.currentTimeMillis() - hb.lastModified() < 90_000L;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    
+
+
+
+
+    static void ensureProbe(Context ctx) {
+        try {
+            if (stellarUserStopped(ctx)) return;
+            if (!StellarUtils.isStellarAvailable() || !StellarUtils.hasStellarPermission()) return;
+            if (!serverVersionMatches(ctx)) return;
+            if (isServiceRunning(ctx, PhoenixProbeService.class) && probeAlive(ctx)) return;
+            ctx.startService(new Intent(ctx, PhoenixProbeService.class));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean isServiceRunning(Context ctx, Class<?> serviceClass) {
         try {
             ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
             if (am != null) {

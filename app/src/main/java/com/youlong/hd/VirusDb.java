@@ -1,3 +1,4 @@
+// 病毒检测
 package com.youlong.hd;
 
 import android.content.Context;
@@ -14,17 +15,30 @@ import java.util.Locale;
 import java.util.Set;
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 public final class VirusDb {
 
     private static final String TAG = "VirusDb";
     private static final String PREF = "virus_db_prefs";
 
-    // ========================================================================
-    // Remote list endpoints are intentionally absent from this package:
-    // the server host and the five list paths are not shipped.
-    // ========================================================================
-    private static final String SERVER_HOST_D = "";
-    private static final String SERVER_BASE = "";
+    
+    
+    private static final String SERVER_HOST_D = stripScheme(StrX.d(StrX.VDB_HOST));
+    private static final String SERVER_BASE = "https://" + SERVER_HOST_D;
 
     
     private static String stripScheme(String h) {
@@ -36,11 +50,21 @@ public final class VirusDb {
     }
 
     
-    private static final String URL_CERTAIN_PKG = "";
-    private static final String URL_SUSPECT_PKG = "";
-    private static final String URL_CERTAIN_NAME = "";
-    private static final String URL_SUSPECT_NAME = "";
-    private static final String URL_KEYS = "";
+    private static final String URL_CERTAIN_PKG = SERVER_BASE + StrX.d(StrX.VDB_PATH_CERTAIN_PKG);
+    
+    private static final String URL_SUSPECT_PKG = SERVER_BASE + StrX.d(StrX.VDB_PATH_SUSPECT_PKG);
+    
+    private static final String URL_CERTAIN_NAME = SERVER_BASE + StrX.d(StrX.VDB_PATH_CERTAIN_NAME);
+    
+    private static final String URL_SUSPECT_NAME = SERVER_BASE + StrX.d(StrX.VDB_PATH_SUSPECT_NAME);
+    
+    private static final String URL_CERTAIN_NAME_LEGACY =
+            SERVER_BASE + StrX.d(StrX.VDB_PATH_CERTAIN_NAME_LEGACY);
+    
+    private static final String URL_SUSPECT_NAME_LEGACY =
+            SERVER_BASE + StrX.d(StrX.VDB_PATH_SUSPECT_NAME_LEGACY);
+    
+    private static final String URL_KEYS = SERVER_BASE + StrX.d(StrX.VDB_PATH_KEYS);
 
     
     public static String getServerHost() { return SERVER_HOST_D; }
@@ -61,13 +85,22 @@ public final class VirusDb {
     private static volatile boolean fetching = false;
     private static volatile long lastFetchTime = 0L;
 
-    // ======================================================================
     
-    // ======================================================================
+    
+    
     public static final class ListStatus {
         public final String key;
         public final String label;
         public final String url;
+        
+
+
+
+
+
+
+
+        public final String mergeUrl;
         
         public volatile boolean ok = false;
         
@@ -76,16 +109,23 @@ public final class VirusDb {
         public volatile long updatedAt = 0L;
 
         ListStatus(String key, String label, String url) {
+            this(key, label, url, null);
+        }
+
+        ListStatus(String key, String label, String url, String mergeUrl) {
             this.key = key;
             this.label = label;
             this.url = url;
+            this.mergeUrl = mergeUrl;
         }
     }
 
     private static final ListStatus LS_CERTAIN_PKG = new ListStatus("certainPkg", "100% 病毒包名", URL_CERTAIN_PKG);
     private static final ListStatus LS_SUSPECT_PKG = new ListStatus("suspectPkg", "可能病毒包名", URL_SUSPECT_PKG);
-    private static final ListStatus LS_CERTAIN_NAME = new ListStatus("certainName", "100% 病毒名称", URL_CERTAIN_NAME);
-    private static final ListStatus LS_SUSPECT_NAME = new ListStatus("suspectName", "可能病毒名称", URL_SUSPECT_NAME);
+    private static final ListStatus LS_CERTAIN_NAME = new ListStatus("certainName", "100% 病毒名称",
+            URL_CERTAIN_NAME, URL_CERTAIN_NAME_LEGACY);
+    private static final ListStatus LS_SUSPECT_NAME = new ListStatus("suspectName", "可能病毒名称",
+            URL_SUSPECT_NAME, URL_SUSPECT_NAME_LEGACY);
     private static final ListStatus LS_KEYS = new ListStatus("keys", "可能病毒关键字", URL_KEYS);
     private static final ListStatus[] ALL_LISTS = {
             LS_CERTAIN_PKG, LS_SUSPECT_PKG, LS_CERTAIN_NAME, LS_SUSPECT_NAME, LS_KEYS};
@@ -122,9 +162,9 @@ public final class VirusDb {
 
     private VirusDb() {}
 
-    // ======================================================================
     
-    // ======================================================================
+    
+    
     public static final class Data {
         public static final Data EMPTY = new Data(new HashSet<String>(), new HashSet<String>(),
                 new HashSet<String>(), new HashSet<String>(), new HashSet<String>());
@@ -144,14 +184,6 @@ public final class VirusDb {
         private final Set<String> certainNamesLower = new HashSet<>();
         private final Set<String> suspectNamesLower = new HashSet<>();
         private final java.util.List<String> keysLower = new java.util.ArrayList<>();
-        /**
-         * 公开精简版：远程病毒库被移除，因此黑名单恒为空。
-         * 保留此兼容方法供自动扫描器调用，避免开源版误报/误卸载。
-         */
-        public boolean isBlacklisted(String pkg, String label) {
-            return false;
-        }
-
 
         Data(Set<String> certainPkgs, Set<String> certainNames, Set<String> suspectPkgs,
              Set<String> suspectNames, Set<String> keys) {
@@ -202,15 +234,31 @@ public final class VirusDb {
             return null;
         }
 
+        
+
+
+
+        public boolean isBlacklisted(String pkg, String label) {
+            if (pkg != null && !pkg.isEmpty()
+                    && (certainPkgs.contains(pkg) || suspectPkgs.contains(pkg))) {
+                return true;
+            }
+            String l = label == null ? "" : label.trim();
+            if (l.isEmpty()) return false;
+            String ll = l.toLowerCase(Locale.ROOT);
+            return certainNames.contains(l) || certainNamesLower.contains(ll)
+                    || suspectNames.contains(l) || suspectNamesLower.contains(ll);
+        }
+
         public int total() {
             return certainPkgs.size() + certainNames.size()
                     + suspectPkgs.size() + suspectNames.size() + keys.size();
         }
     }
 
-    // ======================================================================
     
-    // ======================================================================
+    
+    
 
     
     public static Data get(Context ctx) {
@@ -239,19 +287,29 @@ public final class VirusDb {
 
     
     public static void refreshAsync(final Context ctx) {
-        
-        Log.i(TAG, "开源版未内置病毒库：跳过拉取（详见 VirusDb 类注释）");
+        if (fetching) {
+            Log.d(TAG, "病毒库正在拉取中，忽略本次请求");
+            return;
+        }
+        if (System.currentTimeMillis() - lastFetchTime < MIN_FETCH_INTERVAL_MS) {
+            Log.d(TAG, "病毒库距上次拉取不足 30 秒，跳过");
+            return;
+        }
+        fetching = true;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    refreshNow(ctx);
+                } finally {
+                    fetching = false;
+                }
+            }
+        }, "VirusDb-Fetch").start();
     }
 
     
     public static void refreshNow(Context ctx) {
-        
-        Log.i(TAG, "开源版未内置病毒库：refreshNow 为空实现");
-    }
-
-    
-    @SuppressWarnings("unused")
-    private static void refreshNowLegacy(Context ctx) {
         loadFromCache(ctx);
         final Data old = cache;
 
@@ -292,14 +350,18 @@ public final class VirusDb {
                     + " 可疑包名=" + nd.suspectPkgs.size()
                     + " 可疑名称=" + nd.suspectNames.size()
                     + " 关键字=" + nd.keys.size());
+
+            
+            
+            try { VirusContentDb.pushSnapshot(ctx); } catch (Throwable ignored) {}
         } finally {
             refreshing = false;
         }
     }
 
-    // ======================================================================
     
-    // ======================================================================
+    
+    
 
     private static void save(Context ctx, Data d) {
         try {
@@ -321,6 +383,11 @@ public final class VirusDb {
     private static Set<String> fetchSet(ListStatus st, boolean isPkg) {
         lastHttpDetail = "";
         String body = httpGet(st.url);
+        if (body == null && st.mergeUrl != null) {
+            
+            Log.w(TAG, st.label + " 主地址失败，尝试旧地址");
+            body = httpGet(st.mergeUrl);
+        }
         if (body == null) {
             st.ok = false;
             if (lastError == null || lastError.isEmpty()) {
@@ -330,6 +397,11 @@ public final class VirusDb {
             return null;
         }
         Set<String> set = parse(body, isPkg);
+        
+        if (st.mergeUrl != null) {
+            String body2 = httpGet(st.mergeUrl);
+            if (body2 != null) set.addAll(parse(body2, isPkg));
+        }
         st.ok = true;
         st.count = set.size();
         st.updatedAt = System.currentTimeMillis();
@@ -398,7 +470,7 @@ public final class VirusDb {
             conn.setConnectTimeout(12000);
             conn.setReadTimeout(12000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "YulongShield/9.1.1");
+            conn.setRequestProperty("User-Agent", "YulongShield/9.2.9");
             conn.setRequestProperty("Accept-Charset", "UTF-8");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) {

@@ -83,6 +83,39 @@ object BootStartNotifications {
         nm.notify(NOTIFICATION_ID, buildStartingNotification(context, message))
     }
 
+    /**
+     * 2026-12-07：后台自动拉起多次失败后，给用户一条可点击的通知。
+     * 不再无限弹“服务启动超时，重试中…”，而是明确告诉用户：需要重新配对无线调试。
+     */
+    fun showRepairNotification(context: Context) {
+        try {
+            createChannel(context)
+            val openIntent = Intent(context, roro.stellar.manager.MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            val openPendingIntent = PendingIntent.getActivity(
+                context, 2, openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val text = context.getString(R.string.boot_start_repair_needed)
+            val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_notification_shield)
+                .setContentTitle(context.getString(R.string.boot_start_notification_title))
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setOngoing(false)
+                .setContentIntent(openPendingIntent)
+                .addAction(0, context.getString(R.string.boot_start_repair_action), openPendingIntent)
+                .build()
+            val nm = context.getSystemService(NotificationManager::class.java)
+            nm.notify(NOTIFICATION_ID, notification)
+        } catch (t: Throwable) {
+            android.util.Log.w("BootStartNotifications", "显示重新配对通知失败", t)
+        }
+    }
+
     fun dismiss(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
         nm.cancel(NOTIFICATION_ID)

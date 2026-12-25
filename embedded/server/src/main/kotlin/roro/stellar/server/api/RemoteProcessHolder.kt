@@ -25,10 +25,21 @@ class RemoteProcessHolder(
 
     private var out: ParcelFileDescriptor? = null
 
+    // 2026-12-12：死亡监听必须能解绑。以前每次 newProcess 都 linkToDeath 且从不
+    // unlinkToDeath，客户端的 Binder token 长期存活（本 App/Mio 都是常驻进程），
+    // 于是每个 RemoteProcessHolder + DeathRecipient lambda 都被 Binder 强引用，
+    // 服务端跑约 5 小时后 JNI 全局引用表溢出（51200），进程崩溃重启：
+    //   JNI ERROR (app bug): global reference table overflow
+    //   Last entries: RemoteProcessHolder / ...$$ExternalSyntheticLambda0
+    private var deathToken: IBinder? = token
+    private var deathRecipient: DeathRecipient? = null
+    private var deathUnlinked = false
+
     init {
-        if (token != null) {
+        val t = token
+        if (t != null) {
             try {
-                val deathRecipient = DeathRecipient {
+                val dr = DeathRecipient {
                     try {
                         if (alive()) {
                             destroy()
@@ -38,10 +49,24 @@ class RemoteProcessHolder(
                         LOGGER.w(e, "销毁进程失败")
                     }
                 }
-                token.linkToDeath(deathRecipient, 0)
+                deathRecipient = dr
+                t.linkToDeath(dr, 0)
             } catch (e: Throwable) {
                 LOGGER.w(e, "linkToDeath 失败")
             }
+        }
+    }
+
+    /** 进程结束/销毁后解绑死亡监听，释放 Binder 对 holder 的强引用。可重复调用。 */
+    private fun unlinkDeath() {
+        if (deathUnlinked) return
+        deathUnlinked = true
+        val t = deathToken
+        val dr = deathRecipient
+        deathToken = null
+        deathRecipient = null
+        if (t != null && dr != null) {
+            runCatching { t.unlinkToDeath(dr, 0) }
         }
     }
 
@@ -92,6 +117,7 @@ class RemoteProcessHolder(
         } catch (e: InterruptedException) {
             throw IllegalStateException(e)
         }
+        unlinkDeath()
         val s = session
         if (s != null) {
             s.finish(code)
@@ -100,16 +126,26 @@ class RemoteProcessHolder(
         return code
     }
 
-    override fun exitValue(): Int = process.exitValue()
+    override fun exitValue(): Int {
+        val code = process.exitValue()
+        // 进程已经结束：解除死亡监听，避免 holder 被 Binder 一直持有（默认轮询路径
+        // 只调 exitValue/waitForTimeout，不会走 waitFor）。
+        unlinkDeath()
+        return code
+    }
 
     override fun destroy() {
-        // 2026-10-24 新增：销毁时连同本次会话派生的子进程一起回收（防 nohup 看门狗）。
-        val s = session
-        if (s != null) {
-            ProcessTree.killSession(process)
-            s.finish(-1)
-        } else {
-            process.destroy()
+        try {
+            // 2026-10-24 新增：销毁时连同本次会话派生的子进程一起回收（防 nohup 看门狗）。
+            val s = session
+            if (s != null) {
+                ProcessTree.killSession(process)
+                s.finish(-1)
+            } else {
+                process.destroy()
+            }
+        } finally {
+            unlinkDeath()
         }
     }
 

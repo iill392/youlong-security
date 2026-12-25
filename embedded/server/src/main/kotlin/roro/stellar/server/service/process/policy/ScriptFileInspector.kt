@@ -101,17 +101,23 @@ object ScriptFileInspector {
      * 引用文件加密/二进制/含危险命令 → 返回原因。
      * 未命中返回 null。
      */
-    fun dangerousReferences(text: String?, dir: String?): String? {
+    fun dangerousReferences(text: String?, dir: String?, whitelisted: Boolean = false): String? {
         if (text.isNullOrBlank()) return null
-        return checkReferences(text, dir, 0, HashSet())
+        if (whitelisted) return null
+        return checkReferences(text, dir, 0, HashSet(), whitelisted)
     }
 
     /**
      * 检查 `sh -c '...'` 里的内层命令引用到的文件。
      * 例如 `sh -c 'sh /path/x.sh'`、`sh -c '. /path/x.sh'`、`sh -c 'sh $X'`。
      */
-    fun dangerousShellCommandReferences(argv: Array<String?>, dir: String?): String? {
+    fun dangerousShellCommandReferences(
+        argv: Array<String?>,
+        dir: String?,
+        whitelisted: Boolean = false
+    ): String? {
         val args = argv.filterNotNull()
+        if (whitelisted) return null
         val commandIndex = findCommandIndex(args)
         if (commandIndex < 0) return null
         if (args[commandIndex].substringAfterLast('/') !in SHELLS) return null
@@ -123,7 +129,7 @@ object ScriptFileInspector {
                     (arg.startsWith("-") && !arg.startsWith("--") && arg.drop(1).contains('c'))
             if (hasCommand) {
                 val command = args.getOrNull(i + 1) ?: return null
-                return dangerousReferences(command, dir)
+                return dangerousReferences(command, dir, whitelisted)
             }
             if (arg == "-o" || arg == "+o" || arg == "--rcfile" || arg == "--init-file") {
                 i += 2
@@ -134,8 +140,9 @@ object ScriptFileInspector {
         return null
     }
 
-    /** 读取并检查单个脚本文件。 */
-    fun inspect(file: File): Inspection {
+    /** 读取并检查单个脚本文件；指令白名单应用完全跳过文件审查。 */
+    fun inspect(file: File, whitelisted: Boolean = false): Inspection {
+        if (whitelisted) return Inspection.Text(file, "")
         if (!file.isFile) {
             return Inspection.Blocked(
                 file,
@@ -176,11 +183,11 @@ object ScriptFileInspector {
             )
         }
         val dangerous = DangerousScriptDetector.detect(content)
-        if (dangerous != null) {
+        if (dangerous != null && dangerous.action == DangerousScriptDetector.Action.BLOCK) {
             return Inspection.Blocked(
                 file,
-                "脚本文件包含危险命令：$dangerous（${file.path}）",
-                "脚本文件内容命中危险操作特征（$dangerous），已直接阻止。"
+                "脚本文件包含危险命令：${dangerous.label}（${file.path}）",
+                "脚本文件内容命中危险操作特征（${dangerous.label}），已直接阻止。"
             )
         }
 
@@ -302,18 +309,21 @@ object ScriptFileInspector {
         text: String,
         dir: String?,
         depth: Int,
-        seen: MutableSet<String>
+        seen: MutableSet<String>,
+        whitelisted: Boolean
     ): String? {
         if (depth > MAX_REF_DEPTH) return null
 
         // stdin 里的 sh -c '...' 内层命令也要看（外层引号会干扰引用正则）。
         for (inlineCommand in extractInlineCommands(text)) {
-            checkReferences(inlineCommand, dir, depth + 1, seen)?.let { return it }
+            checkReferences(inlineCommand, dir, depth + 1, seen, whitelisted)?.let { return it }
         }
 
         var checked = 0
         for (ref in extractReferences(text)) {
             if (ref.dynamic) {
+                // 白名单应用：变量/通配符引用的文件不再 fail-closed（这正是“拼接脚本”被误拦的主因）。
+                if (whitelisted) continue
                 return "脚本通过变量/通配符引用文件，无法确认实际内容：${ref.raw.take(120)}"
             }
             val file = resolve(ref.raw, dir) ?: continue
@@ -321,10 +331,11 @@ object ScriptFileInspector {
             if (!seen.add(key)) continue
             if (checked++ >= MAX_REF_FILES) break
 
-            when (val inspection = inspect(file)) {
+            when (val inspection = inspect(file, whitelisted)) {
                 is Inspection.Blocked -> return inspection.reason
                 is Inspection.Text -> {
-                    checkReferences(inspection.content, file.parent, depth + 1, seen)?.let { return it }
+                    checkReferences(inspection.content, file.parent, depth + 1, seen, whitelisted)
+                        ?.let { return it }
                 }
             }
         }

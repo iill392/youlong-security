@@ -118,14 +118,24 @@ object PolicyEngine {
             )
         }
         // 2026-10-25：脚本内容危险命令直接拦（youlong / 批量冻结卸载 / 系统破坏 /
-        // 无障碍写入 / nohup 持久化 / 编码执行 / 安装应用 等，见 DangerousScriptDetector）。
+        // 无障碍写入 / nohup 持久化 / 编码执行 等，见 DangerousScriptDetector）。
+        // 2026-12-02（用户定稿）：安装/普通卸载冻结/改设置改为“询问”，其余未知命令默认放行。
         val dangerousArgv = DangerousScriptDetector.detect(argvText)
         if (dangerousArgv != null) {
-            return block(
+            if (dangerousArgv.action == DangerousScriptDetector.Action.BLOCK) {
+                return block(
+                    facts,
+                    "脚本包含危险命令：${dangerousArgv.label}",
+                    "命令/脚本内容命中危险操作特征（${dangerousArgv.label}），已直接阻止。",
+                    "critical"
+                )
+            }
+            return ask(
                 facts,
-                "脚本包含危险命令：$dangerousArgv",
-                "命令/脚本内容命中危险操作特征（$dangerousArgv），已直接阻止。",
-                "critical"
+                "需要确认：${dangerousArgv.label}",
+                "这是中等风险操作，确认后才执行。",
+                "medium",
+                null
             )
         }
         // 2026-10-24：argv 里就能看出的策略/快照篡改（如 sh -c 'cp ... trusted_apps.txt'）
@@ -186,13 +196,7 @@ object PolicyEngine {
         return wrapCommandWhitelist(caller, evaluateInternal(caller, argv, script, scriptDir), textForWhitelist)!!
     }
 
-    /**
-     * 2026-10-31（用户需求）：白名单应用不再逐条询问。
-     *
-     * 普通 BLOCK/ASK 一律转为 ALLOW；但 HardBlockRules 命中的
-     * 「针对游龙/系统设置/SystemUI 的冻结、卸载、停止」保持 BLOCK。
-     * 这样白名单用户日常执行命令不会被打断，而破坏本产品/系统的命令会被直接阻止。
-     */
+    /** 指令白名单 = 完全信任：任何命令都放行，不再按 youlong 关键词设置例外。 */
     private fun wrapCommandWhitelist(
         caller: CallerIdentity,
         decision: PolicyDecision?,
@@ -200,21 +204,12 @@ object PolicyEngine {
     ): PolicyDecision? {
         if (decision == null) return null
         if (!CommandWhitelist.contains(caller.packageName)) return decision
-
-        val hardBlock = HardBlockRules.detect(text)
-        if (hardBlock != null) {
-            return decision.copy(
-                action = PolicyAction.BLOCK,
-                reason = hardBlock,
-                analysis = "极高风险：$hardBlock，已直接阻止（白名单也不放行）。",
-                riskLevel = "critical"
-            )
-        }
-
-        if (decision.action == PolicyAction.ALLOW) return decision
         return decision.copy(
             action = PolicyAction.ALLOW,
-            analysis = decision.analysis + "；该应用在指令拦截白名单中，已免确认放行。"
+            reason = "指令白名单应用，全部命令放行",
+            analysis = "该应用在指令拦截白名单中，所有命令免拦截、免确认放行。",
+            riskLevel = "low",
+            scope = null
         )
     }
 
@@ -253,6 +248,21 @@ object PolicyEngine {
         } else {
             ShellScriptAnalyzer.analyze(script)
         }
+        // 2026-12-05：stdin 脚本路径也必须跑硬阻断；之前只查 argv（sh），
+        // 脚本正文里的 youlong 拼接完全没被看见，结果被送入普通审批。
+        val hardText = if (script.isBlank()) {
+            argv.filterNotNull().joinToString(" ")
+        } else {
+            script
+        }
+        val hardBlock = HardBlockRules.detect(hardText)
+        if (hardBlock != null) {
+            return block(
+                facts, hardBlock,
+                "极高风险：$hardBlock，已直接阻止。",
+                "critical"
+            )
+        }
 
         // 2026-10-24（病毒库对接）：先跑病毒库行为规则（README §4.3）。
         //   · 命中 action=block 的规则，或规则累计 ≥60 分 → 直接拒绝；
@@ -263,14 +273,24 @@ object PolicyEngine {
             script
         }
 
+
         // 2026-10-25：脚本内容危险命令直接拦（文件/stdin 都走这里）
         val dangerous = DangerousScriptDetector.detect(analyzedText)
         if (dangerous != null) {
-            return block(
+            if (dangerous.action == DangerousScriptDetector.Action.BLOCK) {
+                return block(
+                    facts,
+                    "脚本包含危险命令：${dangerous.label}",
+                    "脚本内容命中危险操作特征（${dangerous.label}），已直接阻止。",
+                    "critical"
+                )
+            }
+            return ask(
                 facts,
-                "脚本包含危险命令：$dangerous",
-                "脚本内容命中危险操作特征（$dangerous），已直接阻止。",
-                "critical"
+                "需要确认：${dangerous.label}",
+                "这是中等风险操作，确认后才执行。",
+                "medium",
+                null
             )
         }
 
@@ -311,7 +331,7 @@ object PolicyEngine {
                 facts.score += ruleResult.score
                 ruleResult.reasons.forEach { facts.signals.add("病毒库规则 $it") }
             }
-            decide(caller, facts)
+            decide(caller, facts, analyzedText)
         }
 
         if (PolicyConfig.isAuditOnly() && raw.action != PolicyAction.ALLOW) {
@@ -346,7 +366,14 @@ object PolicyEngine {
         return null
     }
 
-    private fun decide(caller: CallerIdentity, facts: ScriptFacts): PolicyDecision {
+    private fun decide(
+        caller: CallerIdentity,
+        facts: ScriptFacts,
+        /** 命令原文：危险等级要按「真实命令」判，不能只看分数（喵喵喵~ 2026-11-08）。 */
+        text: String
+    ): PolicyDecision {
+        // 危险等级的唯一落点：卸载/停用/改设置/动本产品 → 最高，install/force-stop 等 → 高。
+        val level = RiskLevel.forFacts(facts, text)
         // 0. 防御完整性：脚本尝试改写策略/快照目录 → 直接拒绝（受信应用也一样）
         if (facts.policyTamper) {
             return block(
@@ -391,28 +418,18 @@ object PolicyEngine {
             )
         }
 
-        // 4. 系统关键组件：审批（默认拒绝）
+        // 4. 系统关键组件：直接拒绝（冻结/卸载系统组件可能让系统无法使用）
         if (facts.systemTargets.isNotEmpty()) {
-            return ask(
+            return block(
                 facts,
                 "操作系统关键组件：${facts.systemTargets.joinToString("、")}",
-                "目标是系统关键组件（设置/系统界面等），冻结或卸载可能导致系统无法正常使用。",
-                "high",
-                Capability.PKG_CONTROL
+                "目标是系统关键组件（设置/系统界面等），冻结或卸载可能导致系统无法正常使用，已直接阻止。",
+                "critical"
             )
         }
 
-        // 5. 受信应用：预授权全部能力；只有评分极高时改为审批
+        // 5. 受信应用：预授权全部能力，不再因评分弹窗
         if (caller.isTrusted) {
-            if (facts.score >= 100) {
-                return ask(
-                    facts,
-                    "行为链评分过高（${facts.score}）：${signalText(facts)}",
-                    "受信应用触发了多个高危行为信号，请确认这一次是否确实要执行。",
-                    "critical",
-                    null
-                )
-            }
             return allow("受信应用", facts, facts.score)
         }
 
@@ -427,54 +444,35 @@ object PolicyEngine {
             )
         }
 
-        // 7. 缺少能力作用域：审批「是否授予该能力」
-        val missing = facts.scopes.filter {
-            it != Capability.SHELL_BASIC && !PolicyConfig.hasGrant(caller.packageName, it)
-        }
-        if (missing.isNotEmpty()) {
-            val cap = missing.first()
-            return ask(
-                facts,
-                "请求使用【${cap.label}】能力",
-                "该应用此前未被授予「${cap.label}」能力。允许后，它可以用内置特权的 shell 身份" +
-                        "执行这一类操作；「始终允许」会记住这次授权，可在管理器里撤销。",
-                "high",
-                cap
-            )
-        }
+        // 7. ROUND62（用户定稿）：取消「请求使用【包管理】能力」这类卡片。
+        //    用户反馈看不懂“能力/是否允许请求包管理”。现在能力作用域直接视为已授予，
+        //    不弹确认；真正危险的动作（卸载/冻结/改设置/系统目标/脚本评分）仍由上面
+        //    的硬规则、目标保护、受信应用评分和下面的评分/编码检查拦截。
+        //    （PKG_CONTROL 等标签只在日志/审计里出现，不再上屏。）
 
-        // 8. 行为链评分中高：审批
+        // 8. 行为链中高：2026-12-02 用户定稿——不再弹审批。
+        //    真正危险的动作已在上面的硬规则/DangerousScriptDetector 里 BLOCK；
+        //    安装/卸载等中等动作由 DangerousScriptDetector 返回 ASK。
+        //    这里保留审计分数，但默认放行，避免“未知命令”也弹窗。
         if (facts.score >= 60) {
-            return ask(
-                facts,
-                "行为链评分 ${facts.score}：${signalText(facts)}",
-                "检测到多个可疑行为信号，请确认是否放行。",
-                "high",
-                null
-            )
+            return allow("可疑信号但未命中危险规则：${signalText(facts)}", facts, facts.score)
         }
 
-        // 9. 编码/动态执行：内容不可见，保守处理
+        // 9. 编码/动态执行：内容不可见，直接拦截（用户定稿）
         if (facts.encodedOrDynamic) {
-            return ask(
+            return block(
                 facts,
                 "执行编码/动态生成的命令",
                 "命令疑似经过 base64/openssl/xxd 解码或 eval 动态生成，真实内容不可见，" +
-                        "可能用于隐藏危险操作。",
-                "high",
-                null
+                        "可能用于隐藏危险操作，已直接阻止。",
+                "critical"
             )
         }
 
-        // 10. 分析不完整（超过 64KB）：无法确认剩余部分安全 → 审批
+        // 10. 脚本超过分析上限：无法确认剩余部分，但不再弹窗；
+        //     危险特征已由前序规则覆盖，这里放行并保留审计。
         if (facts.truncated) {
-            return ask(
-                facts,
-                "脚本超过分析上限（64KB）",
-                "脚本过大，未能完整分析，无法确认其中是否包含危险命令，请确认是否放行。",
-                "high",
-                null
-            )
+            return allow("脚本超过分析上限，未命中危险规则", facts, facts.score)
         }
 
         // 11. 放行

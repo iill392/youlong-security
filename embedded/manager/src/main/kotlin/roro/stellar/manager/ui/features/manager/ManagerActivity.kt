@@ -27,6 +27,7 @@ class ManagerActivity : ComponentActivity() {
         private const val EXTRA_HOST = "host"
         private const val EXTRA_PORT = "port"
         private const val EXTRA_HAS_SECURE_SETTINGS = "has_secure_settings"
+        private const val EXTRA_SHOW_MANUAL_PAIRING = "show_manual_pairing"
 
         fun createStarterIntent(
             context: Context,
@@ -54,6 +55,7 @@ class ManagerActivity : ComponentActivity() {
         val host = intent.getStringExtra(EXTRA_HOST)
         val port = intent.getIntExtra(EXTRA_PORT, 0)
         val hasSecureSettings = intent.getBooleanExtra(EXTRA_HAS_SECURE_SETTINGS, false)
+        val showManualPairing = intent.getBooleanExtra(EXTRA_SHOW_MANUAL_PAIRING, false)
 
         // 2026-10-30：记录“进入内置特权界面”，由宿主 RuntimeEventReceiver 写入统一日志。
         try {
@@ -80,6 +82,7 @@ class ManagerActivity : ComponentActivity() {
                         host = host,
                         port = port,
                         hasSecureSettings = hasSecureSettings,
+                        showManualPairing = showManualPairing,
                         onClose = { finish() }
                     )
                 }
@@ -95,6 +98,7 @@ private fun ManagerNavHost(
     host: String?,
     port: Int,
     hasSecureSettings: Boolean = false,
+    showManualPairing: Boolean = false,
     onClose: () -> Unit
 ) {
     val navController = rememberNavController()
@@ -109,6 +113,7 @@ private fun ManagerNavHost(
                 host = host,
                 port = port,
                 hasSecureSettings = hasSecureSettings,
+                showManualPairing = showManualPairing,
                 onClose = onClose
             )
         }

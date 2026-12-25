@@ -1,9 +1,13 @@
+// 界面逻辑
 package com.youlong.hd;
 
 import com.youlong.hd.StrX;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
+import com.google.android.material.color.DynamicColors;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import android.app.AlertDialog;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.AlarmManager;
@@ -11,6 +15,8 @@ import android.app.AppOpsManager;
 import android.app.PendingIntent;
 import android.app.usage.StorageStats;
 import android.app.usage.StorageStatsManager;
+import android.app.usage.UsageStats;
+import android.app.usage.UsageStatsManager;
 import android.os.storage.StorageManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -26,6 +32,7 @@ import android.hardware.SensorManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.graphics.Color;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
@@ -47,6 +54,7 @@ import android.view.WindowManager;
 import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
+import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
@@ -75,10 +83,12 @@ import java.util.concurrent.RejectedExecutionException;
 import android.content.SharedPreferences;
 import android.widget.ProgressBar;
 import android.widget.TextView;
+import android.widget.Switch;
 import android.view.Gravity;
 
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.constraintlayout.widget.ConstraintLayout;
+import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
 import android.content.res.Configuration;
@@ -86,6 +96,7 @@ import android.content.res.Configuration;
 import android.util.Log;
 
 import android.app.Dialog;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.ColorDrawable;
 
 import androidx.compose.ui.platform.ComposeView;
@@ -94,21 +105,44 @@ import com.youlong.hd.YouLongShield;
 
 import roro.stellar.Stellar;
 
-
-
-
-
+import com.youlong.hd.SignatureVerifier;
+import com.youlong.hd.PiracyWarningActivity;
 import com.youlong.hd.AssetsEncryptor;
 
 public class MainActivity extends AppCompatActivity implements SensorEventListener {
 
     private WebView webView;
+    
+
+
+
+
+
+
+    private static volatile Context APP_CONTEXT;
+
+    public static Context getAppContext() {
+        return APP_CONTEXT;
+    }
+
+    public static void setAppContext(Context context) {
+        if (context == null) return;
+        Context app = context.getApplicationContext();
+        APP_CONTEXT = app == null ? context : app;
+    }
+
     private ImageButton backButton;
     private boolean doubleBackToExitPressedOnce = false;
     
     private static final int RESTART_ALARM_REQ = 0x5A1;
     
     private static final int NOTIFY_OPEN_REQ = 0x5A2;
+    
+    private static final int REQ_SYSTEM_UNINSTALL = 0x7A31;
+    
+    private static final int REQ_NO_ROOT_FOLDER = 0x7A32;
+    
+    private String pendingUninstallPkg = null;
     
     static final String KEY_AUTO_RESTART_AT = "auto_restart_at";
     private int statusBarHeight = 0;
@@ -134,6 +168,12 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
     private final java.util.ArrayDeque<String> entryPermQueue = new java.util.ArrayDeque<>();
 
     
+    private volatile boolean appListPermissionGrantedThisSession = false;
+
+    
+    private int appListPermissionUserAttempts = 0;
+
+    
     
     
     private View mainContent;
@@ -148,9 +188,6 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
 
     
     private static final String LOCAL_SCHEME = StrX.d(StrX.LOCAL_SCHEME);
-
-    
-    private static final String ASSET_INDEX = "index.html";
 
     
     
@@ -176,18 +213,20 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
     };
 
 
-    // ======================================================================
-    
-    // ----------------------------------------------------------------------
     
     
     
-    // ======================================================================
+    
+    
+    
+    
 
     
     private String buildEntryRequirementsJson() {
         boolean notif = hasNotificationPermissionOuter();
-        boolean apps = hasAppListAccessOuter();
+        
+        
+        boolean apps = hasAppListPermissionOuter();
         StringBuilder missing = new StringBuilder("[");
         boolean first = true;
         if (!notif) { missing.append("\"notification\""); first = false; }
@@ -211,6 +250,19 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
     }
 
     
+
+
+
+
+
+
+
+
+
+
+
+
+
     private boolean hasAppListAccessOuter() {
         try {
             android.content.Intent it = new android.content.Intent(
@@ -239,6 +291,13 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
     }
 
     
+
+
+
+
+
+
+
     private boolean suBinaryPresent() {
         String[] paths = {
                 "/system/bin/su", "/system/xbin/su", "/sbin/su", "/su/bin/su",
@@ -252,6 +311,16 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
     }
 
     
+
+
+
+
+
+
+
+
+
+
     private boolean suGrantsRoot() {
         
         boolean knownManager = isInstalledPkg("com.topjohnwu.magisk")
@@ -297,6 +366,11 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
     }
 
     
+
+
+
+
+
     private String buildRootDiagnosticsJson() {
         StringBuilder sb = new StringBuilder("{");
         sb.append("\"rooted\":").append(deviceIsRooted());
@@ -361,6 +435,11 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
     }
 
     
+
+
+
+
+
     private boolean deviceIsRooted() {
         try {
             return suGrantsRoot();
@@ -384,21 +463,80 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
     }
 
     @Override
+    protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        
+        SelfDefense.handleAlert(this);
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        
+        try {
+            getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        } catch (Throwable ignored) {
+        }
 
-        // ============================================================
-        
-        // ------------------------------------------------------------
         
         
         
         
         
         
-        // ============================================================
+        
+        
+        try {
+            new Thread(() -> {
+                boolean ok = false;
+                try {
+                    ok = RootProxy.ensureModuleTakeover(MainActivity.this);
+                } catch (Throwable ignored) {
+                }
+                android.util.Log.i("MainActivity", "startup module detect ok=" + ok);
+                
+                
+                try {
+                    DeletePolicy.syncMirror(MainActivity.this);
+                } catch (Throwable ignored) {
+                }
+            }, "yl-module-detect").start();
+        } catch (Throwable ignored) {
+        }
+
+        
+        
+        
+        if (!SignatureVerifier.verify(this) || isTampered()) {
+            
+            android.os.Process.killProcess(android.os.Process.myPid());
+            System.exit(0);
+            return;
+        }
+
+        
+        
+        byte[] certFp = SignatureVerifier.getCertSha256Fingerprint(this);
+        if (certFp != null) {
+            AssetsEncryptor.setSignatureFingerprint(certFp);
+        } else {
+            
+            android.os.Process.killProcess(android.os.Process.myPid());
+            System.exit(0);
+            return;
+        }
+
+        
+        
+        
+
+        RuntimeEventLog.log(this, "APP", "打开主界面");
 
         setContentView(R.layout.activity_main);
+
+        
+        SelfDefense.handleAlert(this);
 
         
         
@@ -408,14 +546,14 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
         
         setupWindowInsets();
 
-        // ==================================================================
-        
-        // ------------------------------------------------------------------
         
         
         
         
-        // ==================================================================
+        
+        
+        
+        
         getWindow().getDecorView().post(this::requestEntryPermissions);
 
         
@@ -433,6 +571,13 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
         webView.setLayoutParams(new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
+        
+        try {
+            if (UpgradeCacheCleaner.consumeWebViewClear()) {
+                webView.clearCache(true);
+            }
+        } catch (Throwable ignored) {
+        }
 
         backButton = findViewById(R.id.backButton);
 
@@ -456,17 +601,111 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
         getStatusBarHeight();
         setupStatusBarPadding();
         setupBackButton();
-        startForegroundService();
         checkAutoRotateAndUpdate();
         registerRotationObserver();
+        
+        startForegroundService();
+        try {
+            SharedPreferences spAuto = getSharedPreferences("shield_prefs", MODE_PRIVATE);
+            boolean protectOn = spAuto.getBoolean("protect_on", false);
+            boolean shakeOn = spAuto.getBoolean("shake_trigger_on", false);
+            boolean volumeOn = spAuto.getBoolean("volume_trigger_on", false);
+            boolean autoBlockOn = spAuto.getBoolean("auto_block_on", true);
+            if (protectOn || shakeOn || volumeOn || autoBlockOn) {
+                Intent pi = new Intent(this, ProtectService.class)
+                        .setAction(ProtectService.ACTION_REFRESH);
+                ProtectService.startCompat(this, pi);
+            }
+        } catch (Throwable tr) {
+            Log.w("MainActivity", "启动自动拦截引擎失败", tr);
+        }
+        try { KeepAliveAlarm.schedule(this); } catch (Throwable ignored) {}
         setupSensors();
         initStellar();
+        PhoenixProxyController.ensureStarted(this);
+        try {
+            MainActivity.setAppContext(this);
+            RootProxy.onBoot(APP_CONTEXT);
+            RootProxy.startBroker(APP_CONTEXT);
+            if (RootProxy.isEnabled(APP_CONTEXT)) {
+                RootProxyService.ensureStarted(APP_CONTEXT);
+            }
+        } catch (Throwable ignored) {
+        }
+
+        
+        
+        try {
+            com.youlong.hd.noroot.NoRootGuard.ensureRunning(this);
+        } catch (Throwable ignored) {
+        }
+
 
         
         VirusDb.loadFromCache(this);
         VirusDb.refreshAsync(this);
+        SandboxNameDb.refreshAsync(this);
+        AdbPortDb.refreshAsync(this);
 
         decryptAllAssetsAndLoad();
+    }
+
+    private boolean deferredServicesStarted = false;
+
+    
+    private void startDeferredServices() {
+        if (deferredServicesStarted) return;
+        deferredServicesStarted = true;
+        try {
+            RootBrokerNotice.ensureRunning(this);
+        } catch (Throwable ignored) {
+        }
+        try {
+            SelfDefense.prepareScript(getApplicationContext());
+        } catch (Throwable ignored) {
+        }
+        try {
+            startForegroundService();
+        } catch (Throwable ignored) {
+        }
+        try {
+            SharedPreferences spAuto = getSharedPreferences("shield_prefs", MODE_PRIVATE);
+            boolean protectOn = spAuto.getBoolean("protect_on", false);
+            boolean shakeOn = spAuto.getBoolean("shake_trigger_on", false);
+            boolean volumeOn = spAuto.getBoolean("volume_trigger_on", false);
+            boolean autoBlockOn = spAuto.getBoolean("auto_block_on", true);
+            if (protectOn || shakeOn || volumeOn || autoBlockOn) {
+                Intent pi = new Intent(this, ProtectService.class)
+                        .setAction(ProtectService.ACTION_REFRESH);
+                ProtectService.startCompat(this, pi);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            KeepAliveAlarm.schedule(this);
+        } catch (Throwable ignored) {
+        }
+        try {
+            setupSensors();
+        } catch (Throwable ignored) {
+        }
+        try {
+            initStellar();
+        } catch (Throwable ignored) {
+        }
+        try {
+            PhoenixProxyController.ensureStarted(this);
+        } catch (Throwable ignored) {
+        }
+        try {
+            MainActivity.setAppContext(this);
+            RootProxy.onBoot(APP_CONTEXT);
+            RootProxy.startBroker(APP_CONTEXT);
+            if (RootProxy.isEnabled(APP_CONTEXT)) {
+                RootProxyService.ensureStarted(APP_CONTEXT);
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private void getStatusBarHeight() {
@@ -514,8 +753,9 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
         
         webSettings.setAllowFileAccess(true);
         webSettings.setAllowContentAccess(true);
-        webSettings.setAllowFileAccessFromFileURLs(true);
-        webSettings.setAllowUniversalAccessFromFileURLs(true);
+        
+        webSettings.setAllowFileAccessFromFileURLs(false);
+        webSettings.setAllowUniversalAccessFromFileURLs(false);
 
         
         webSettings.setLoadWithOverviewMode(true);
@@ -629,9 +869,11 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                if (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("file://") || url.startsWith("javascript:")) {
-                    return false;
-                }
+                
+                
+                
+                if (url == null) return true;
+                if (url.startsWith(LOCAL_SCHEME) || url.equals("about:blank")) return false;
 
                 if (url.startsWith("intent://")) {
                     try {
@@ -647,13 +889,11 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
                 }
 
                 try {
-                    Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-                    startActivity(intent);
-                    return true;
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
                 } catch (Exception e) {
                     Toast.makeText(MainActivity.this, "无法打开此链接", Toast.LENGTH_SHORT).show();
-                    return true;
                 }
+                return true;
             }
 
             @Override
@@ -780,25 +1020,14 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
                     String[] resources = request.getResources();
                     for (String resource : resources) {
                         if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)) {
-                            
-                            
-                            
-                            
-                            
-                            
-                            Log.w("MainActivity",
-                                    "WebView 请求麦克风(RESOURCE_AUDIO_CAPTURE)，已拒绝：本应用不使用录音功能");
-                            pendingWebPermissionRequest = null;
-                            request.deny();
-                            return;
+                            if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                                ActivityCompat.requestPermissions(MainActivity.this, new String[]{Manifest.permission.RECORD_AUDIO}, 101);
+                                return;
+                            }
                         }
                     }
 
                     request.grant(resources);
-                    
-                    
-                    
-                    pendingWebPermissionRequest = null;
                 }
             }
 
@@ -844,13 +1073,13 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
         });
     }
 
-    // ======================================================================
-    
-    // ----------------------------------------------------------------------
     
     
     
-    // ======================================================================
+    
+    
+    
+    
     private void requestEntryPermissions() {
         try {
             entryPermQueue.clear();
@@ -859,7 +1088,7 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
                 entryPermQueue.add(android.Manifest.permission.POST_NOTIFICATIONS);
             }
             
-            //
+            
             
             
             
@@ -906,29 +1135,23 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
     }
 
     
-    
-    private void openAppInfoPageOuter() {
-        try {
-            Intent it = new Intent(
-                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-            it.setData(android.net.Uri.parse("package:" + getPackageName()));
-            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(it);
-        } catch (Throwable tr) {
-            Log.w("MainActivity", "打开应用信息页失败", tr);
-        }
-    }
+
+
+
+
+
+
 
     private void handleEntryPermissionResult(String deniedPermission) {
         try {
-            final boolean appListDenied =
+            
+            
+            boolean appListDenied =
                     android.Manifest.permission.QUERY_ALL_PACKAGES.equals(deniedPermission)
                             || PERM_GET_INSTALLED_APPS.equals(deniedPermission);
             if (appListDenied) {
-                Log.w("MainActivity", "读取应用列表权限未获得，跳到应用信息页引导用户手动开启");
-                openAppInfoPageOuter();
+                Log.w("MainActivity", "读取应用列表权限未获得，保留首页授权横幅");
             }
-            
             notifyWebPermissions();
         } catch (Throwable tr) {
             Log.w("MainActivity", "handleEntryPermissionResult 失败（已忽略）", tr);
@@ -959,6 +1182,14 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
     private static final String MIUI_PERM_PROVIDER = "com.lbe.security.miui";
 
     
+
+
+
+
+
+
+
+
     private boolean isRuntimePermissionEnable() {
         try {
             final int v = android.provider.Settings.Secure.getInt(
@@ -978,7 +1209,12 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
     private boolean hasOemInstalledAppsPermission() {
         try {
             if (Build.VERSION.SDK_INT < 23) return true;
-            return checkSelfPermission(PERM_GET_INSTALLED_APPS)
+            if (checkSelfPermission(PERM_GET_INSTALLED_APPS)
+                    == PackageManager.PERMISSION_GRANTED) {
+                return true;
+            }
+            
+            return checkSelfPermission("android.permission.GET_INSTALLED_APPS")
                     == PackageManager.PERMISSION_GRANTED;
         } catch (Throwable tr) {
             return false;
@@ -986,22 +1222,177 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
     }
 
     
+
+
+
+    private boolean isGetInstalledAppsAppOpAllowed() {
+        try {
+            AppOpsManager appOps = (AppOpsManager) getSystemService(APP_OPS_SERVICE);
+            if (appOps == null) return false;
+            int mode = appOps.checkOpNoThrow(
+                    "android:get_installed_apps",
+                    android.os.Process.myUid(),
+                    getPackageName());
+            return mode == AppOpsManager.MODE_ALLOWED
+                    || mode == AppOpsManager.MODE_FOREGROUND;
+        } catch (Throwable tr) {
+            return false;
+        }
+    }
+
+    
+
+
+
+
+
+
+
+
+
+
+
     private boolean hasAppListPermissionOuter() {
         try {
             if (Build.VERSION.SDK_INT < 23) return true;
             
-            if (isRuntimePermissionEnable()) {
-                return hasOemInstalledAppsPermission();
-            }
             
-            return checkSelfPermission(android.Manifest.permission.QUERY_ALL_PACKAGES)
+            if (appListPermissionGrantedThisSession) {
+                Log.i("MainActivity", "应用列表权限状态: 本次会话已授权");
+                return true;
+            }
+
+            
+            
+            
+            
+            
+            if (isRuntimePermissionEnable()) {
+                boolean oem = hasOemInstalledAppsPermission();
+                boolean appOps = isGetInstalledAppsAppOpAllowed();
+                
+                
+                boolean miuiFallback = isMiuiDevice()
+                        && (hasUsableAppList()
+                        || checkSelfPermission(android.Manifest.permission.QUERY_ALL_PACKAGES)
+                        == PackageManager.PERMISSION_GRANTED);
+                boolean ok = oem || appOps || miuiFallback;
+                Log.i("MainActivity", "应用列表权限状态(国内ROM): oem=" + oem
+                        + " appOps=" + appOps + " miuiFallback=" + miuiFallback
+                        + " ok=" + ok);
+                return ok;
+            }
+
+            boolean queryAll = checkSelfPermission(android.Manifest.permission.QUERY_ALL_PACKAGES)
                     == PackageManager.PERMISSION_GRANTED;
+            if (queryAll) return true;
+
+            
+            
+            
+            
+            boolean actual = hasUsableAppList();
+            Log.i("MainActivity", "应用列表权限状态: queryAll=" + queryAll
+                    + " actual=" + actual);
+            return actual;
+        } catch (Throwable tr) {
+            Log.w("MainActivity", "应用列表权限检测异常", tr);
+            return false;
+        }
+    }
+
+    
+    private boolean isMiuiDevice() {
+        try {
+            String manufacturer = Build.MANUFACTURER == null
+                    ? "" : Build.MANUFACTURER.toLowerCase(java.util.Locale.ROOT);
+            String brand = Build.BRAND == null
+                    ? "" : Build.BRAND.toLowerCase(java.util.Locale.ROOT);
+            if (manufacturer.contains("xiaomi") || brand.contains("xiaomi")
+                    || brand.contains("redmi") || brand.contains("poco")) {
+                return true;
+            }
+            return isInstalledPkg(MIUI_PERM_PROVIDER);
         } catch (Throwable tr) {
             return false;
         }
     }
 
     
+    private boolean isAppListPermissionName(String permission) {
+        return PERM_GET_INSTALLED_APPS.equals(permission)
+                || "android.permission.GET_INSTALLED_APPS".equals(permission)
+                || android.Manifest.permission.QUERY_ALL_PACKAGES.equals(permission);
+    }
+
+    
+
+
+
+
+
+
+
+
+
+
+
+    private boolean hasUsableAppList() {
+        try {
+            PackageManager pm = getPackageManager();
+            List<android.content.pm.ApplicationInfo> apps =
+                    pm.getInstalledApplications(0);
+            if (apps == null || apps.isEmpty()) return false;
+            int total = 0;
+            for (android.content.pm.ApplicationInfo app : apps) {
+                if (app != null && app.packageName != null) total++;
+            }
+            if (Build.VERSION.SDK_INT < 30) {
+                
+                return total > 1;
+            }
+            int launcher = getLauncherAppCount();
+            
+            
+            if (total >= 20) return true;
+            return launcher >= 3 && total >= launcher;
+        } catch (Throwable tr) {
+            return false;
+        }
+    }
+
+    private int getLauncherAppCount() {
+        try {
+            Intent it = new Intent(Intent.ACTION_MAIN);
+            it.addCategory(Intent.CATEGORY_LAUNCHER);
+            List<android.content.pm.ResolveInfo> list =
+                    getPackageManager().queryIntentActivities(it, 0);
+            return list == null ? 0 : list.size();
+        } catch (Throwable tr) {
+            return 0;
+        }
+    }
+
+    
+    private void openAppListPermissionAppInfo() {
+        try {
+            Toast.makeText(this, "请手动授予读取应用列表权限", Toast.LENGTH_LONG).show();
+            Intent it = new Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + getPackageName()));
+            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(it);
+        } catch (Throwable tr) {
+            Log.w("MainActivity", "打开应用信息页失败", tr);
+        }
+    }
+
+    
+
+
+
+
+
     private boolean requestOemInstalledAppsPermission() {
         try {
             if (!isRuntimePermissionEnable()) {
@@ -1021,13 +1412,6 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
         }
     }
 
-    // ======================================================================
-    
-    // ----------------------------------------------------------------------
-    
-    
-    
-    //
     
     
     
@@ -1036,11 +1420,18 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
     
     
     
-    //
     
     
     
-    // ======================================================================
+    
+    
+    
+    
+    
+    
+    
+    
+    
     private void setupWindowInsets() {
         try {
             final View root = findViewById(R.id.rootLayout);
@@ -1092,6 +1483,13 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
     }
 
     
+
+
+
+
+
+
+
     private void applyInsetsToViews(boolean fullscreen) {
         if (mainContent == null) return;
         if (fullscreen) {
@@ -1115,12 +1513,6 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
         }
     }
 
-    // ======================================================================
-    
-    // ----------------------------------------------------------------------
-    
-    
-    //
     
     
     
@@ -1130,7 +1522,13 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
     
     
     
-    // ======================================================================
+    
+    
+    
+    
+    
+    
+    
     private void syncStatusBarAppearance() {
         try {
             final Window win = getWindow();
@@ -1190,6 +1588,10 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
     }
 
     
+
+
+
+
     private void injectBlobReaderJs(String blobUrl) {
         String escapedBlobUrl = blobUrl.replace("\\", "\\\\").replace("'", "\\'");
         String js = "(function(){" +
@@ -1232,16 +1634,25 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
             if (oldCache.exists()) deleteRecursive(oldCache);
 
             
-            
             boolean ok = false;
             try {
-                InputStream is = getAssets().open(ASSET_INDEX);
-                byte[] head = new byte[64];
-                int n = is.read(head);
+                InputStream is = getAssets().open("index.java");
+                byte[] encrypted = AssetsEncryptor.readAllBytes(is);
                 is.close();
-                ok = n > 0;
-            } catch (Exception e) {
+                byte[] decrypted = AssetsEncryptor.decrypt(encrypted);
+                if (decrypted != null && decrypted.length > 0) {
+                    ok = true;
+                    
+                    java.util.Arrays.fill(decrypted, (byte) 0);
+                }
+                java.util.Arrays.fill(encrypted, (byte) 0);
+            } catch (Throwable e) {
                 
+                
+                
+                
+                android.util.Log.w("MainActivity", "资源解密预检失败: "
+                        + e.getClass().getSimpleName() + ": " + e.getMessage());
             }
 
             final boolean success = ok;
@@ -1259,6 +1670,13 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
     }
 
     
+
+
+
+
+
+
+
     private void switchIndexPage(final int pageNo) {
         if (indexPageReady) {
             
@@ -1284,30 +1702,66 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
     }
 
     
+
+
+
+
+
+
     private WebResourceResponse decryptAndServe(String path) {
         InputStream is = null;
+        byte[] encrypted = null;
         try {
-            is = getAssets().open(path);
-            byte[] data = AssetsEncryptor.readAllBytes(is);
+            
+            String assetName = path;
+            if (assetName.endsWith(".html") || assetName.endsWith(".htm")) {
+                assetName = assetName.substring(0, assetName.length() - 5) + ".java";
+            }
+
+            is = getAssets().open(assetName);
+            encrypted = AssetsEncryptor.readAllBytes(is);
             is.close();
             is = null;
 
+            if (encrypted.length <= 16) {
+                
+                
+                String mime = getMimeType(path);
+                String enc = mime.startsWith("text/") || mime.equals("application/javascript") || mime.equals("application/json") ? "UTF-8" : null;
+                byte[] copy = new byte[encrypted.length];
+                System.arraycopy(encrypted, 0, copy, 0, encrypted.length);
+                java.util.Arrays.fill(encrypted, (byte) 0);
+                encrypted = null;
+                return new WebResourceResponse(mime, enc, new java.io.ByteArrayInputStream(copy));
+            }
+
+            byte[] decrypted = AssetsEncryptor.decrypt(encrypted);
+            
+            java.util.Arrays.fill(encrypted, (byte) 0);
+            encrypted = null;
+
             String mime = getMimeType(path);
-            String encoding = mime.startsWith("text/")
-                    || mime.equals("application/javascript")
-                    || mime.equals("application/json") ? "UTF-8" : null;
-            return new WebResourceResponse(mime, encoding, new java.io.ByteArrayInputStream(data));
-        } catch (Exception e) {
+            String encoding = mime.startsWith("text/") || mime.equals("application/javascript") || mime.equals("application/json") ? "UTF-8" : null;
+            
+            return new WebResourceResponse(mime, encoding, new WipeInputStream(decrypted));
+        } catch (Throwable e) {
+            
             
             return null;
         } finally {
             if (is != null) {
                 try { is.close(); } catch (Exception ignored) {}
             }
+            
+            if (encrypted != null) java.util.Arrays.fill(encrypted, (byte) 0);
+            encrypted = null;
         }
     }
 
     
+
+
+
     private static class WipeInputStream extends java.io.InputStream {
         private byte[] buf;
         private int pos;
@@ -1366,6 +1820,8 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
     }
 
     
+
+
     private static String getMimeType(String fileName) {
         if (fileName == null) return "application/octet-stream";
         String lower = fileName.toLowerCase();
@@ -1391,6 +1847,9 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
     }
 
     
+
+
+
     private String getCacheKey() {
         try {
             android.content.pm.PackageInfo pkgInfo = getPackageManager().getPackageInfo(getPackageName(), 0);
@@ -1498,8 +1957,10 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
     @Override
     public void onSensorChanged(SensorEvent event) {
         
+        
+        
         long now2 = System.currentTimeMillis();
-        if (now2 - lastSensorUpdateTime < 200) {
+        if (now2 - lastSensorUpdateTime < 500) {
             return;
         }
         lastSensorUpdateTime = now2;
@@ -1535,6 +1996,9 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
     
 
     
+
+
+
     private boolean isTampered() {
         try {
             
@@ -1591,6 +2055,23 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
     
 
     
+
+
+
+
+
+
+    private void startAccessibilitySettings() {
+        Intent intent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(intent);
+        } catch (Throwable t) {
+            Toast.makeText(MainActivity.this, "无法打开无障碍设置", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    
     private boolean isAccessibilityEnabled() {
         try {
             int enabled = Settings.Secure.getInt(
@@ -1605,18 +2086,18 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
     }
 
     
-    //
     
     
     
     
     
-    //      · requestDeviceAdmin() / getDeviceAdminStatus() /
     
     
     
     
-    //
+    
+    
+    
     
     
 
@@ -1635,6 +2116,23 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
     }
 
     
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
     static void restartAfterTaskRemoved(Context ctx) {
         
         
@@ -1660,12 +2158,16 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
         Log.i("Shield", "应用被从最近任务划掉，保活守护服务（不拉起界面）");
         
         try {
-            ContextCompat.startForegroundService(ctx,
-                    new Intent(ctx, ProtectService.class));
+            ProtectService.startCompat(ctx);
         } catch (Exception ignored) {}
         try {
-            ContextCompat.startForegroundService(ctx,
-                    new Intent(ctx, ForegroundService.class));
+            SharedPreferences spRestart = ctx.getSharedPreferences("shield_prefs", MODE_PRIVATE);
+            if (spRestart.getBoolean("protect_on", false)) {
+                ContextCompat.startForegroundService(ctx,
+                        new Intent(ctx, ForegroundService.class));
+            } else {
+                ctx.stopService(new Intent(ctx, ForegroundService.class));
+            }
         } catch (Exception ignored) {}
         
         cancelRestartAlarm(ctx);
@@ -1761,6 +2263,8 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
     }
 
     
+
+
     private void safeGoBack() {
         if (!webView.canGoBack()) return;
 
@@ -1778,10 +2282,22 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
     @Override
     protected void onResume() {
         super.onResume();
+        try {
+            RootBrokerNotice.ensureRunning(this);
+        } catch (Throwable ignored) {
+        }
+        RuntimeEventLog.log(this, "APP", "主界面恢复");
+        
+        PhoenixProxyController.ensureStarted(this);
         
         
         SharedPreferences sp0 = getSharedPreferences("shield_prefs", MODE_PRIVATE);
-        applyHideRecents(sp0.getBoolean("hide_recents", false));
+        
+        
+        if (!sp0.contains("hide_recents")) {
+            sp0.edit().putBoolean("hide_recents", true).apply();
+        }
+        applyHideRecents(sp0.getBoolean("hide_recents", true));
         
         if (indexPageReady && webView != null) {
             try {
@@ -1820,9 +2336,84 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
         }
     }
 
+    
+    private String treeUriToPath(Uri uri) {
+            try {
+                if (uri == null) return null;
+                String docId = null;
+                String path = uri.getPath();
+                if (path == null) return null;
+                int idx = path.indexOf("/tree/");
+                if (idx >= 0) {
+                    docId = Uri.decode(path.substring(idx + "/tree/".length()));
+                }
+                if (docId == null) return null;
+                if (docId.startsWith("primary:")) {
+                    String rest = docId.substring("primary:".length());
+                    return "/storage/emulated/0" + (rest.isEmpty() ? "" : "/" + rest);
+                }
+            } catch (Throwable ignored) {
+            }
+            return null;
+        }
+
+    private void onNoRootFolderPicked(Intent data) {
+            try {
+                Uri uri = data == null ? null : data.getData();
+                String p = treeUriToPath(uri);
+                if (p == null || !p.startsWith("/storage/")) {
+                    Toast.makeText(MainActivity.this, "该文件夹无法用于扫描，请选择内部存储里的文件夹",
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                try {
+                    getContentResolver().takePersistableUriPermission(
+                            uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                } catch (Throwable ignored) {
+                }
+                SharedPreferences sp = getSharedPreferences("shield_prefs", MODE_PRIVATE);
+                String raw = sp.getString("no_root_custom_paths", "");
+                java.util.LinkedHashSet<String> set = new java.util.LinkedHashSet<>();
+                if (raw != null && !raw.isEmpty()) {
+                    for (String line : raw.split("\\r?\\n")) {
+                        if (line != null && !line.trim().isEmpty()) set.add(line.trim());
+                    }
+                }
+                set.add(p);
+                StringBuilder sb = new StringBuilder();
+                for (String s : set) sb.append(s).append('\n');
+                sp.edit().putString("no_root_custom_paths", sb.toString()).apply();
+                Toast.makeText(MainActivity.this, "已加入扫描范围：" + p, Toast.LENGTH_SHORT).show();
+                com.youlong.hd.noroot.NoRootGuard.ensureRunning(MainActivity.this);
+            } catch (Throwable t) {
+                Log.w("MainActivity", "保存无 root 扫描目录失败", t);
+            }
+        }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+
+        
+        if (requestCode == REQ_SYSTEM_UNINSTALL) {
+            final String pkg = pendingUninstallPkg;
+            pendingUninstallPkg = null;
+            if (pkg != null) {
+                final boolean gone = !isInstalledPkg(pkg);
+                notifyVirusUninstallResult(pkg, gone, "system",
+                        gone ? "已卸载" : "未卸载（已取消或系统拒绝）");
+            }
+            return;
+        }
+
+        
+        if (requestCode == REQ_NO_ROOT_FOLDER) {
+            if (resultCode == Activity.RESULT_OK) {
+                onNoRootFolderPicked(data);
+            }
+            return;
+        }
+
         if (downloadManager != null) {
             downloadManager.handleActivityResult(requestCode, resultCode, data);
         }
@@ -1853,6 +2444,63 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
         }
     }
 
+    
+
+
+
+
+
+
+
+    private boolean openSystemUninstall(String target) {
+        if (target == null || target.isEmpty()) return false;
+        pendingUninstallPkg = target;
+        try {
+            Intent i = new Intent(Intent.ACTION_UNINSTALL_PACKAGE);
+            i.setData(Uri.parse("package:" + target));
+            i.putExtra(Intent.EXTRA_RETURN_RESULT, true);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivityForResult(i, REQ_SYSTEM_UNINSTALL);
+            return true;
+        } catch (Exception e) {
+            Log.w("MainActivity", "ACTION_UNINSTALL_PACKAGE 失败，尝试 ACTION_DELETE", e);
+            try {
+                Intent i2 = new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + target));
+                i2.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivityForResult(i2, REQ_SYSTEM_UNINSTALL);
+                return true;
+            } catch (Exception e2) {
+                Log.e("MainActivity", "无法打开系统卸载界面", e2);
+                pendingUninstallPkg = null;
+                return false;
+            }
+        }
+    }
+
+    
+
+
+
+
+
+    private void notifyVirusUninstallResult(String pkg, boolean ok, String method, String message) {
+        if (webView == null) return;
+        runOnUiThread(() -> {
+            try {
+                org.json.JSONObject o = new org.json.JSONObject();
+                o.put("pkg", pkg == null ? "" : pkg);
+                o.put("ok", ok);
+                o.put("method", method == null ? "" : method);
+                o.put("message", message == null ? "" : message);
+                String js = "if(window.__onVirusUninstallResult){window.__onVirusUninstallResult("
+                        + o.toString() + ");}";
+                webView.evaluateJavascript(js, null);
+            } catch (Throwable tr) {
+                Log.w("MainActivity", "回传卸载结果失败", tr);
+            }
+        });
+    }
+
     private void tryPersistableUri(Uri uri) {
         try {
             int takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
@@ -1873,11 +2521,28 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
                 granted = grantResults != null && grantResults.length > 0
                         && grantResults[0] == PackageManager.PERMISSION_GRANTED;
             } catch (Throwable ignored) {}
-            Log.i("MainActivity", "读取应用列表权限结果：granted=" + granted);
-            if (!granted) {
-                
-                openAppInfoPageOuter();
+            if (granted) {
+                appListPermissionGrantedThisSession = true;
+                appListPermissionUserAttempts = 0;
             }
+            Log.i("MainActivity", "读取应用列表权限结果：granted=" + granted);
+            
+            notifyWebPermissions();
+            return;
+        }
+
+        
+        if (requestCode == REQ_APPLIST_PERMISSION) {
+            boolean granted = false;
+            try {
+                granted = grantResults != null && grantResults.length > 0
+                        && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            } catch (Throwable ignored) {}
+            if (granted) {
+                appListPermissionGrantedThisSession = true;
+                appListPermissionUserAttempts = 0;
+            }
+            Log.i("MainActivity", "QUERY_ALL_PACKAGES 权限结果：granted=" + granted);
             notifyWebPermissions();
             return;
         }
@@ -1890,6 +2555,10 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
                     final boolean granted = grantResults[0] == PackageManager.PERMISSION_GRANTED;
                     Log.i("MainActivity", "权限结果：" + permissions[0] + "=" + granted
                             + "，剩余待请求 " + entryPermQueue.size() + " 项");
+                    if (granted && isAppListPermissionName(permissions[0])) {
+                        appListPermissionGrantedThisSession = true;
+                        appListPermissionUserAttempts = 0;
+                    }
                     if (!granted) deniedPermission = permissions[0];
                 }
             } catch (Throwable ignored) {}
@@ -1923,23 +2592,10 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
         if (downloadManager != null) {
             downloadManager.handlePermissionResult(requestCode, permissions, grantResults);
         }
-
-        
-        //
-        //     if (pendingWebPermissionRequest != null) {
-        //         pendingWebPermissionRequest.grant(pendingWebPermissionRequest.getResources());
-        //         pendingWebPermissionRequest = null;
-        //     }
-        //
-        
-        
-        
-        
-        //
-        
-        
-        
-        
+        if (pendingWebPermissionRequest != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            pendingWebPermissionRequest.grant(pendingWebPermissionRequest.getResources());
+            pendingWebPermissionRequest = null;
+        }
     }
 
     @Override
@@ -1983,8 +2639,17 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
 
     private void startForegroundService() {
         
+        
+        SharedPreferences sp = getSharedPreferences("shield_prefs", MODE_PRIVATE);
+        boolean protectOn = sp.getBoolean("protect_on", false);
         Intent serviceIntent = new Intent(this, ForegroundService.class);
-        ContextCompat.startForegroundService(this, serviceIntent);
+        try {
+            if (protectOn) {
+                ContextCompat.startForegroundService(this, serviceIntent);
+            } else {
+                stopService(serviceIntent);
+            }
+        } catch (Throwable ignored) {}
     }
 
     @Override
@@ -2069,6 +2734,8 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
         
 
         
+
+
         @JavascriptInterface
         public String getVirusDbStatus() {
             try {
@@ -2108,6 +2775,8 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
         }
 
         
+
+
         @JavascriptInterface
         public void refreshVirusDb() {
             if (VirusDb.isRefreshing()) return;
@@ -2119,6 +2788,103 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
                     Log.e("MainActivity", "refreshVirusDb error", e);
                 }
             });
+        }
+
+        
+        
+        
+        
+        
+        
+        
+
+        
+        @JavascriptInterface
+        public String getVirusScanStatus() {
+            return VirusScanner.status(MainActivity.this);
+        }
+
+        
+        @JavascriptInterface
+        public String scanVirusApps() {
+            return VirusScanner.scan(MainActivity.this);
+        }
+
+        
+
+
+
+
+
+
+        @JavascriptInterface
+        public void uninstallVirusApp(String pkg) {
+            if (pkg == null) return;
+            final String target = pkg.trim();
+            if (target.isEmpty() || target.length() > 200) return;
+            
+            if (!target.matches("^[A-Za-z0-9._]+$")) return;
+            
+            if (target.equals(getPackageName()) || target.equals("com.youlong.hd")
+                    || target.equals("com.youlong.zoo") || target.equals("com.youlong.tool")) {
+                notifyVirusUninstallResult(target, false, "protected", "受保护应用，禁止卸载");
+                return;
+            }
+            if (VirusAutoScanner.isWhitelisted(MainActivity.this, target)) {
+                notifyVirusUninstallResult(target, false, "whitelisted", "应用已加入白名单，不执行卸载");
+                return;
+            }
+            if (!isInstalledPkg(target)) {
+                notifyVirusUninstallResult(target, true, "none", "应用已不在设备上");
+                return;
+            }
+
+            final boolean privileged = StellarUtils.isStellarAvailable()
+                    && StellarUtils.hasStellarPermission();
+            if (privileged && executor != null) {
+                try {
+                    executor.execute(() -> {
+                        String out = null;
+                        try {
+                            out = StellarUtils.runCommand("pm uninstall " + target, 60000);
+                        } catch (Throwable tr) {
+                            Log.e("MainActivity", "pm uninstall 失败: " + target, tr);
+                        }
+                        final boolean gone = !isInstalledPkg(target);
+                        if (gone) {
+                            notifyVirusUninstallResult(target, true, "stellar", "已卸载");
+                            return;
+                        }
+                        
+                        
+                        final String outFinal = out;
+                        Log.w("MainActivity", "pm uninstall 未成功: " + target
+                                + " out=" + outFinal + "，改走系统卸载界面");
+                        runOnUiThread(() -> {
+                            if (!openSystemUninstall(target)) {
+                                notifyVirusUninstallResult(target, false, "stellar",
+                                        "卸载失败" + (outFinal == null ? "" : "：" + outFinal));
+                            }
+                        });
+                    });
+                } catch (Throwable tr) {
+                    Log.e("MainActivity", "提交卸载任务失败", tr);
+                    notifyVirusUninstallResult(target, false, "stellar", "卸载任务提交失败");
+                }
+                return;
+            }
+
+            
+            runOnUiThread(() -> {
+                if (!openSystemUninstall(target)) {
+                    notifyVirusUninstallResult(target, false, "system", "无法打开卸载界面");
+                }
+            });
+        }
+
+        
+        private void notifyVirusUninstallResult(String pkg, boolean ok, String method, String message) {
+            MainActivity.this.notifyVirusUninstallResult(pkg, ok, method, message);
         }
 
         
@@ -2143,26 +2909,26 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
             });
         }
 
-        // ==================================================================
-        
-        // ------------------------------------------------------------------
-        
-        
-        
-        //
-        
-        
-        //     res/raw/open_source_licenses.txt
         
         
         
         
-        //
         
         
         
         
-        // ==================================================================
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
 
         
         @JavascriptInterface
@@ -2200,6 +2966,11 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
         }
 
         
+
+
+
+
+
         private void showLicensesDialog(final String text) {
             final float density = getResources().getDisplayMetrics().density;
             final int pad = (int) (18 * density);
@@ -2291,41 +3062,35 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
             }
         }
 
-        // ==================================================================
-        
-        // ------------------------------------------------------------------
         
         
         
         
-        // ==================================================================
+        
+        
+        
+        
 
         
+
+
+
+
+
+
+
+
+
+
+
+
+
         @JavascriptInterface
         public void openStellarManager() {
+            RuntimeEventLog.log(MainActivity.this, "UI", "点击打开内置特权管理器");
             runOnUiThread(() -> {
-                
-                
-                
-                CrashLogger.event("openStellarManager(): 打开自研特权服务面板");
-                try {
-                    Intent i = new Intent(MainActivity.this, PrivilegeActivity.class);
-                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    startActivity(i);
-                } catch (Throwable tr) {
-                    CrashLogger.event("openStellarManager(): 打开特权面板失败", tr);
-                    Toast.makeText(MainActivity.this,
-                            "打开特权服务面板失败，已记录日志", Toast.LENGTH_LONG).show();
-                }
-            });
-        }
-
-        
-        @JavascriptInterface
-        public void openBuiltinPrivilegeManager() {
-            runOnUiThread(() -> {
-                final String cls = "roro.stellar.manager.MainActivity";
-                CrashLogger.event("openBuiltinPrivilegeManager(): 准备启动 " + cls);
+                final String cls = "com.youlong.hd.youlong.MainActivity";
+                CrashLogger.event("openStellarManager(): 准备启动 " + cls);
                 try {
                     
                     
@@ -2353,9 +3118,27 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
             });
         }
 
-        // ==================================================================
         
-        // ==================================================================
+        
+        
+        
+        
+        
+
+        
+        @JavascriptInterface
+        public String getGuardSummary() {
+            try {
+                return GuardInterception.summaryJson(MainActivity.this, 24L * 3600_000L);
+            } catch (Throwable tr) {
+                CrashLogger.event("getGuardSummary 失败", tr);
+                return "{\"ok\":false,\"total\":0,\"apps\":0,\"items\":[]}";
+            }
+        }
+
+        
+        
+        
 
         
         @JavascriptInterface
@@ -2415,10 +3198,20 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
         }
 
         
+
+
+
         @JavascriptInterface
         public void logEvent(final String msg) {
             if (msg == null) return;
             CrashLogger.event("[页面] " + msg);
+        }
+
+        
+        @JavascriptInterface
+        public void logFullAction(final String msg) {
+            if (msg == null || msg.isEmpty()) return;
+            FullActionLog.log(MainActivity.this, "UI", msg);
         }
 
         
@@ -2450,6 +3243,48 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
                 initStellar();
                 Toast.makeText(MainActivity.this, "正在连接内置特权服务…", Toast.LENGTH_SHORT).show();
             });
+        }
+
+        
+        
+        
+        
+        
+        
+        
+        
+
+        @JavascriptInterface
+        public String getWirelessAdbState() {
+            String wifi = "";
+            String port = "";
+            try {
+                String out = StellarUtils.runCommand(
+                        "settings get global adb_wifi_enabled", 2500);
+                wifi = out == null ? "" : out.trim();
+            } catch (Throwable ignored) {}
+            try {
+                String out = StellarUtils.runCommand(
+                        "getprop service.adb.tcp.port", 2500);
+                port = out == null ? "" : out.trim();
+            } catch (Throwable ignored) {}
+            boolean on = "1".equals(wifi);
+            return "{\"on\":" + on + ",\"port\":\"" + port.replace("\"", "") + "\"}";
+        }
+
+        
+        @JavascriptInterface
+        public boolean disableWirelessAdb() {
+            try {
+                StellarUtils.runCommand("settings put global adb_wifi_enabled 0", 3000);
+                String out = StellarUtils.runCommand(
+                        "settings get global adb_wifi_enabled", 2500);
+                RuntimeEventLog.log(MainActivity.this, "ADB", "用户关闭无线调试，结果="
+                        + (out == null ? "?" : out.trim()));
+                return out != null && "0".equals(out.trim());
+            } catch (Throwable tr) {
+                return false;
+            }
         }
 
         
@@ -2525,7 +3360,7 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
                     added.add(pkg);
                     CharSequence rawLabel = ri.loadLabel(pm);
                     String label = rawLabel != null ? rawLabel.toString() : pkg;
-                    // manual JSON escape for label
+                    
                     label = label.replace("\\", "\\\\")
                                  .replace("\"", "\\\"")
                                  .replace("\n", "\\n")
@@ -2612,42 +3447,16 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
         
 
         @JavascriptInterface
-        public boolean isAdSkipServiceRunning() {
-            return AdSkipService.isRunning();
-        }
-
-        @JavascriptInterface
         public void openAccessibilitySettings() {
-            runOnUiThread(() -> {
-                Intent intent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                try {
-                    startActivity(intent);
-                } catch (Exception e) {
-                    Toast.makeText(MainActivity.this, "无法打开无障碍设置", Toast.LENGTH_SHORT).show();
-                }
-            });
-        }
-
-        @JavascriptInterface
-        public void updateAdSkipConfig(String configJson) {
-            AdSkipService.updateConfig(configJson);
-        }
-
-        @JavascriptInterface
-        public String getAdSkipStats() {
-            return AdSkipService.getStats();
-        }
-
-        @JavascriptInterface
-        public void requestAdSkipPermission() {
-            
-            openAccessibilitySettings();
+            runOnUiThread(() -> startAccessibilitySettings());
         }
 
         
 
         
+
+
+
         @JavascriptInterface
         public String scanAllJunk() {
             try {
@@ -2776,6 +3585,9 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
         }
 
         
+
+
+
         @SuppressLint("WrongConstant")
         @JavascriptInterface
         public String performDeepClean() {
@@ -2918,6 +3730,8 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
         }
 
         
+
+
         @JavascriptInterface
         public void openStorageSettings() {
             try {
@@ -2955,13 +3769,18 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
             boolean overlayOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.M
                     || Settings.canDrawOverlays(MainActivity.this);
             boolean usageOk = checkUsagePermission();
+            boolean appListOk = MainActivity.this.hasAppListPermissionOuter();
+            
+            boolean writeSettingsOk = Settings.System.canWrite(MainActivity.this);
             
             
             
             
-            return "{\"accessibility\":" + accOk
+            return "{\"applist\":" + appListOk
+                    + ",\"accessibility\":" + accOk
                     + ",\"overlay\":" + overlayOk
                     + ",\"usage\":" + usageOk
+                    + ",\"writeSettings\":" + writeSettingsOk
                     + ",\"deviceAdmin\":false}";
         }
 
@@ -2971,25 +3790,6 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
             return isStellarAvailable() && hasStellarPermission();
         }
 
-        // ==================================================================
-        
-        // ------------------------------------------------------------------
-        
-        
-        
-        
-        //
-        
-        
-        
-        
-        // ==================================================================
-        // ==================================================================
-        
-        // ------------------------------------------------------------------
-        
-        
-        //
         
         
         
@@ -2997,9 +3797,28 @@ public class MainActivity extends AppCompatActivity implements SensorEventListen
         
         
         
-        //
         
-        // ==================================================================
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
         @JavascriptInterface
 public String getEntryRequirements() {
             return MainActivity.this.buildEntryRequirementsJson();
@@ -3011,11 +3830,19 @@ private boolean hasNotificationPermission() {
         }
 
         
+
+
+
+
+
+
 private boolean hasAppListAccess() {
             return MainActivity.this.hasAppListAccessOuter();
         }
 
         
+
+
         @JavascriptInterface
         public void requestNotificationPermission() {
             try {
@@ -3039,9 +3866,32 @@ private boolean hasAppListAccess() {
         }
 
         
+
+
+
+
+
+
+
         @JavascriptInterface
         public void requestAppListPermission() {
             runOnUiThread(() -> {
+                
+                if (MainActivity.this.hasAppListPermissionOuter()) {
+                    appListPermissionUserAttempts = 0;
+                    notifyWebPermissions();
+                    return;
+                }
+
+                
+                if (appListPermissionUserAttempts >= 2) {
+                    appListPermissionUserAttempts = 3;
+                    Log.w("MainActivity", "读取应用列表权限连续 3 次未检测到，打开应用信息页");
+                    MainActivity.this.openAppListPermissionAppInfo();
+                    return;
+                }
+                appListPermissionUserAttempts++;
+
                 
                 
                 if (MainActivity.this.requestOemInstalledAppsPermission()) {
@@ -3052,26 +3902,17 @@ private boolean hasAppListAccess() {
                             new String[]{android.Manifest.permission.QUERY_ALL_PACKAGES},
                             REQ_APPLIST_PERMISSION);
                 } catch (Throwable tr) {
-                    Log.w("MainActivity", "申请应用列表权限失败，退回应用信息页", tr);
-                    openAppInfoPage();
+                    
+                    Log.w("MainActivity", "申请应用列表权限失败，保留首页横幅", tr);
+                    notifyWebPermissions();
                 }
             });
         }
 
         
-        private void openAppInfoPage() {
-            try {
-                Intent it = new Intent(
-                        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-                it.setData(android.net.Uri.parse("package:" + getPackageName()));
-                it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(it);
-            } catch (Throwable tr) {
-                Log.w("MainActivity", "打开应用信息页失败", tr);
-            }
-        }
 
-        
+
+
         @JavascriptInterface
         public String getEnvGoodHint() {
             return MainActivity.this.buildEnvGoodHintJson();
@@ -3079,6 +3920,12 @@ private boolean hasAppListAccess() {
 
 
         
+
+
+
+
+
+
         @JavascriptInterface
         public String getRootDiagnostics() {
             return MainActivity.this.buildRootDiagnosticsJson();
@@ -3100,11 +3947,11 @@ private boolean hasAppListAccess() {
             if (root) {
                 level = "root";
                 title = "当前系统环境异常";
-                message = "您无法享受日常模式的100%拦截，当前拦截率为73.2%";
+                message = "您无法享受 Super Shield 模式的100%拦截，当前拦截率为73.2%";
             } else if (dhizuku) {
                 level = "dhizuku";
                 title = "当前系统环境异常";
-                message = "您无法享受日常模式的100%拦截，当前拦截率为96.2%";
+                message = "您无法享受 Super Shield 模式的100%拦截，当前拦截率为96.2%";
             }
 
             return "{\"level\":\"" + level + "\",\"dhizuku\":" + dhizuku
@@ -3123,7 +3970,7 @@ private boolean hasAppListAccess() {
         @JavascriptInterface
         public boolean getHideRecents() {
             return getSharedPreferences("shield_prefs", MODE_PRIVATE)
-                    .getBoolean("hide_recents", false);
+                    .getBoolean("hide_recents", true);
         }
 
         
@@ -3131,20 +3978,72 @@ private boolean hasAppListAccess() {
         public void setHideRecents(boolean hide) {
             getSharedPreferences("shield_prefs", MODE_PRIVATE)
                     .edit().putBoolean("hide_recents", hide).apply();
+            FullActionLog.log(MainActivity.this, "SETTING", "隐藏后台 -> " + hide);
             applyHideRecents(hide);
         }
 
         
         @JavascriptInterface
+        public boolean getSelfDefenseMode() {
+            return SelfDefense.isSelfDefenseModeOn(MainActivity.this);
+        }
+
+        
+        @JavascriptInterface
+        public void setSelfDefenseMode(boolean enabled) {
+            FullActionLog.log(MainActivity.this, "SETTING", "自保模式 -> " + enabled);
+            SelfDefense.setSelfDefenseMode(MainActivity.this, enabled);
+        }
+
+        
+        @JavascriptInterface
+        public void copyFullStartupLog() {
+            try {
+                final String text = FullActionLog.buildFullLog(MainActivity.this);
+                FullActionLog.log(MainActivity.this, "SYS",
+                        "复制完整日志 chars=" + text.length());
+                runOnUiThread(() -> {
+                    try {
+                        android.content.ClipboardManager cm =
+                                (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                        if (cm != null) {
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("游龙完整日志", text));
+                            Toast.makeText(MainActivity.this,
+                                    "完整日志已复制（" + text.length() + " 字符），直接粘贴发送即可",
+                                    Toast.LENGTH_LONG).show();
+                        } else {
+                            Toast.makeText(MainActivity.this, "剪贴板不可用", Toast.LENGTH_LONG).show();
+                        }
+                    } catch (Throwable tr) {
+                        Toast.makeText(MainActivity.this, "复制失败: " + tr, Toast.LENGTH_LONG).show();
+                    }
+                });
+            } catch (Throwable tr) {
+                runOnUiThread(() -> Toast.makeText(MainActivity.this,
+                        "读取完整日志失败: " + tr, Toast.LENGTH_LONG).show());
+            }
+        }
+
+        
+        @JavascriptInterface
         public void openPermSettings(String type) {
-            Intent i = null;
+            FullActionLog.log(MainActivity.this, "PERM", "打开权限设置页: " + type);
+            
+            
             if ("accessibility".equals(type)) {
-                i = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
-            } else if ("overlay".equals(type)) {
+                runOnUiThread(() -> startAccessibilitySettings());
+                return;
+            }
+            Intent i = null;
+            if ("overlay".equals(type)) {
                 i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                         Uri.parse("package:" + getPackageName()));
             } else if ("usage".equals(type)) {
                 i = new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS);
+            } else if ("writeSettings".equals(type)) {
+                
+                i = new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                        Uri.parse("package:" + getPackageName()));
             }
             
             if (i != null) {
@@ -3192,6 +4091,7 @@ private boolean hasAppListAccess() {
 
         @JavascriptInterface
         public String startProtect() {
+            FullActionLog.log(MainActivity.this, "GUARD", "请求开启实时守护");
             boolean accessibilityOk = isAccessibilityEnabled();
             boolean overlayOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(MainActivity.this);
             boolean usageOk = checkUsagePermission();
@@ -3220,60 +4120,77 @@ private boolean hasAppListAccess() {
                     } catch (Exception ignored) {}
                 }
                 if (!accessibilityOk) {
-                    try {
-                        Intent accIntent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
-                        accIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        startActivity(accIntent);
-                    } catch (Exception ignored) {}
+                    startAccessibilitySettings();
                 }
 
                 Toast.makeText(MainActivity.this, "请先授权：" + missing.toString(), Toast.LENGTH_LONG).show();
+                FullActionLog.log(MainActivity.this, "GUARD",
+                        "开启守护被拒绝，缺少权限: " + missing);
                 return "{\"status\":\"need_permission\",\"missing\":\"" + missing.toString() + "\"}";
             }
 
             
             
-            
-            
-            
-            
-            
-            
-            
+            String currentMode = getSharedPreferences("shield_prefs", MODE_PRIVATE)
+                    .getString("shield_mode", "basic");
+            boolean needStellar = !"basic".equals(currentMode);
+            boolean stellarReady = false;
+            try {
+                stellarReady = StellarUtils.isStellarAvailable()
+                        && StellarUtils.hasStellarPermission();
+            } catch (Throwable ignored) {
+            }
+            if (needStellar && !stellarReady) {
+                runOnUiThread(() -> {
+                    try {
+                        new android.app.AlertDialog.Builder(MainActivity.this)
+                                .setTitle("需要启动内置特权")
+                                .setMessage("当前拦截模式依赖内置特权。请先启动内置特权，再开启实时守护。")
+                                .setPositiveButton("去启动", (d, w) -> {
+                                    try { openStellarManager(); } catch (Throwable ignored) {}
+                                })
+                                .setNegativeButton("取消", null)
+                                .show();
+                    } catch (Throwable ignored) {}
+                });
+                FullActionLog.log(MainActivity.this, "GUARD",
+                        "开启守护被拒绝：模式 " + currentMode + " 需要内置特权");
+                return "{\"status\":\"need_stellar\",\"missing\":\"内置特权\"}";
+            }
+
             
             SharedPreferences prefs = getSharedPreferences("shield_prefs", MODE_PRIVATE);
-            final boolean userChoseTrigger = prefs.getBoolean("trigger_mode_user_set", false);
-            final boolean restoreVol = prefs.getBoolean("user_volume_trigger_on", false);
-            final boolean restoreShake = prefs.getBoolean("user_shake_trigger_on", true);
-
-            SharedPreferences.Editor ed = prefs.edit()
+            boolean hasTrigger = prefs.getBoolean("shake_trigger_on", false)
+                    || prefs.getBoolean("volume_trigger_on", false);
+            SharedPreferences.Editor trigEdit = prefs.edit()
                     .putBoolean("protect_on", true)
                     .putLong("protect_start_time", System.currentTimeMillis())
                     
                     .putBoolean("auto_block_on", true);
-            if (userChoseTrigger) {
-                
-                ed.putBoolean("volume_trigger_on", restoreVol)
-                        .putBoolean("shake_trigger_on", restoreShake);
-            } else {
-                
-                ed.putBoolean("shake_trigger_on", true)
-                        .putBoolean("volume_trigger_on", false);
-            }
-            ed.apply();
-
+            if (!hasTrigger) trigEdit.putBoolean("shake_trigger_on", true);
+            
+            
+            trigEdit.commit();
+            
+            SelfDefense.setGuardEnabled(MainActivity.this, true);
+            Intent intent = new Intent(MainActivity.this, ProtectService.class);
+            ProtectService.startCompat(MainActivity.this, intent);
             
             try {
-                CrashLogger.event("[逃生] 开启守护：触发方式="
-                        + (userChoseTrigger ? "沿用用户选择" : "默认摇一摇")
-                        + " 摇一摇=" + prefs.getBoolean("shake_trigger_on", false)
-                        + " 音量键=" + prefs.getBoolean("volume_trigger_on", false));
+                AdSkipService.setKeyFilterEnabled(
+                        prefs.getBoolean("volume_trigger_on", false));
             } catch (Throwable ignored) {}
+            
+            refreshGuardService();
 
-            Intent intent = new Intent(MainActivity.this, ProtectService.class);
-            ContextCompat.startForegroundService(MainActivity.this, intent);
+            
+            try { KeepAliveAlarm.schedule(MainActivity.this); } catch (Throwable ignored) {}
 
             Toast.makeText(MainActivity.this, "守护已开启", Toast.LENGTH_SHORT).show();
+            FullActionLog.log(MainActivity.this, "GUARD",
+                    "实时守护已开启 音量触发=" + prefs.getBoolean("volume_trigger_on", false)
+                            + " 摇一摇=" + prefs.getBoolean("shake_trigger_on", false)
+                            + " 自动拦截=true");
             return "{\"status\":\"started\"}";
         }
 
@@ -3298,36 +4215,61 @@ private boolean hasAppListAccess() {
 
         @JavascriptInterface
         public void stopProtect() {
+            FullActionLog.log(MainActivity.this, "GUARD", "请求关闭实时守护");
             SharedPreferences prefs = getSharedPreferences("shield_prefs", MODE_PRIVATE);
+            
             
             prefs.edit()
                     .putBoolean("protect_on", false)
-                    .putBoolean("shake_trigger_on", false)
-                    .putBoolean("volume_trigger_on", false)
                     
                     .putLong("protect_start_time", 0L)
                     .putLong(KEY_AUTO_RESTART_AT, 0L)
-                    .apply();
+                    
+                    
+                    .commit();
             
-            Intent intent = new Intent(MainActivity.this, ProtectService.class);
-            stopService(intent);
-            try {
-                Intent gi = new Intent(MainActivity.this, ForegroundService.class);
-                stopService(gi);
-            } catch (Exception ignored) {}
-            cancelKeepAliveAlarm();
+            
+            SelfDefense.setGuardEnabled(MainActivity.this, false);
+
+            
+            
+            boolean autoBlockOn = prefs.getBoolean("auto_block_on", true);
+
+            
+            try { AdSkipService.setKeyFilterEnabled(false); } catch (Throwable ignored) {}
             
             cancelRestartAlarm(MainActivity.this);
             
-            
-            try { AdSkipService.setForegroundChangeListener(null); } catch (Exception ignored) {}
-            try { AdSkipService.setVolumeChangeListener(null); } catch (Exception ignored) {}
-            
             ProtectService.cancelRescueNotifications(MainActivity.this);
-            Log.i("MainActivity", "护盾已完全关闭：主开关+触发器均已关闭，服务已停止");
+
+            if (!autoBlockOn) {
+                
+                try {
+                    stopService(new Intent(MainActivity.this, ProtectService.class));
+                } catch (Throwable ignored) {}
+                try {
+                    stopService(new Intent(MainActivity.this, ForegroundService.class));
+                } catch (Throwable ignored) {}
+                cancelKeepAliveAlarm();
+                
+                try { AdSkipService.setForegroundChangeListener(null); } catch (Exception ignored) {}
+                try { AdSkipService.setVolumeChangeListener(null); } catch (Exception ignored) {}
+                Log.i("MainActivity", "护盾已完全关闭：主开关+触发器+自动拦截均已关闭，服务已停止");
+            } else {
+                
+                
+                try {
+                    stopService(new Intent(MainActivity.this, ForegroundService.class));
+                } catch (Throwable ignored) {}
+                refreshGuardService();
+                Log.i("MainActivity", "实时守护已关闭，自动拦截继续运行（无通知）");
+            }
         }
 
         
+
+
+
         @JavascriptInterface
         public String getShieldMode() {
             SharedPreferences prefs = getSharedPreferences("shield_prefs", MODE_PRIVATE);
@@ -3336,8 +4278,13 @@ private boolean hasAppListAccess() {
 
         @JavascriptInterface
         public void setShieldMode(String mode) {
-            getSharedPreferences("shield_prefs", MODE_PRIVATE).edit().putString("shield_mode", mode).apply();
+            getSharedPreferences("shield_prefs", MODE_PRIVATE).edit()
+                    .putString("shield_mode", mode)
+                    
+                    .remove("mode_before_privilege_loss")
+                    .commit();
             Log.d("Shield", "拦截模式已切换为: " + mode);
+            FullActionLog.log(MainActivity.this, "MODE", "切换拦截模式 -> " + mode);
         }
 
         @JavascriptInterface
@@ -3349,8 +4296,7 @@ private boolean hasAppListAccess() {
             
             if (prefOn && !actuallyRunning) {
                 Log.i("MainActivity", "护盾pref为开但服务未运行，自动重启");
-                Intent intent = new Intent(MainActivity.this, ProtectService.class);
-                ContextCompat.startForegroundService(MainActivity.this, intent);
+                ProtectService.startCompat(MainActivity.this);
                 actuallyRunning = true;
             }
 
@@ -3490,9 +4436,16 @@ private boolean hasAppListAccess() {
                 prefs.edit().putString("whitelist_pkgs", sb.toString())
                         .putBoolean("trust_all_apps", true)
                         .apply();
+                try {
+                    com.youlong.hd.shield.ShieldCore.whitelistChanged(MainActivity.this);
+                } catch (Throwable ignored) {
+                }
 
                 
                 prefs.edit().putString("blacklist_pkgs", "").apply();
+
+                
+                WhitelistActivity.syncToStellarAsync(MainActivity.this);
 
                 Log.d("Shield", "trustAllApps: 已将所有非系统应用加入白名单");
             } catch (Exception e) {
@@ -3521,6 +4474,9 @@ private boolean hasAppListAccess() {
         
 
         
+
+
+
         @JavascriptInterface
         public String getNonSystemApps() {
             try {
@@ -3551,6 +4507,9 @@ private boolean hasAppListAccess() {
         }
 
         
+
+
+
         @JavascriptInterface
         public void addToBlacklist(String pkgsJson) {
             try {
@@ -3579,6 +4538,8 @@ private boolean hasAppListAccess() {
         }
 
         
+
+
         @JavascriptInterface
         public void addSingleToBlacklist(String packageName) {
             if (packageName == null || packageName.isEmpty()) return;
@@ -3607,6 +4568,8 @@ private boolean hasAppListAccess() {
         }
 
         
+
+
         @JavascriptInterface
         public void removeSingleFromBlacklist(String packageName) {
             if (packageName == null || packageName.isEmpty()) return;
@@ -3635,6 +4598,9 @@ private boolean hasAppListAccess() {
         }
 
         
+
+
+
         @JavascriptInterface
         public String getBlacklistStatus() {
             try {
@@ -3709,35 +4675,91 @@ private boolean hasAppListAccess() {
         @JavascriptInterface
         public void setVolumeTriggerEnabled(boolean enabled) {
             SharedPreferences prefs = getSharedPreferences("shield_prefs", MODE_PRIVATE);
-            final boolean changed = prefs.getBoolean("volume_trigger_on", false) != enabled;
-            SharedPreferences.Editor ed = prefs.edit().putBoolean("volume_trigger_on", enabled);
-            
-            
-            
-            
-            if (changed) {
-                ed.putBoolean("user_volume_trigger_on", enabled)
-                        .putBoolean("trigger_mode_user_set", true);
-                try {
-                    CrashLogger.event("[逃生] 用户切换触发方式：音量键=" + enabled);
-                } catch (Throwable ignored) {}
-            }
-            ed.apply();
+            prefs.edit().putBoolean("volume_trigger_on", enabled)
+                    
+                    .remove("vol_trigger_suspended_for_a11y").commit();
             Log.d("MainActivity", "音量触发开关: " + enabled);
+            FullActionLog.log(MainActivity.this, "SETTING", "音量键触发 -> " + enabled);
             
-            boolean protectOn = prefs.getBoolean("protect_on", false);
-            if (!protectOn) return;
+            boolean guardOn = ProtectService.isRealTimeGuardOn(MainActivity.this);
             
-            if (enabled && !isServiceRunning(ProtectService.class)) {
-                Intent intent = new Intent(MainActivity.this, ProtectService.class);
-                ContextCompat.startForegroundService(MainActivity.this, intent);
+            try { AdSkipService.setKeyFilterEnabled(enabled && guardOn); } catch (Throwable ignored) {}
+            if (enabled && !guardOn) {
+                Toast.makeText(MainActivity.this,
+                        "需要先开启实时守护，紧急逃生才会生效", Toast.LENGTH_SHORT).show();
             }
+            
+            if (enabled && guardOn && !isServiceRunning(ProtectService.class)) {
+                Intent intent = new Intent(MainActivity.this, ProtectService.class);
+                ProtectService.startCompat(MainActivity.this, intent);
+            }
+            refreshGuardService();
         }
 
         @JavascriptInterface
         public boolean getVolumeTriggerEnabled() {
             return getSharedPreferences("shield_prefs", MODE_PRIVATE)
                     .getBoolean("volume_trigger_on", false);
+        }
+
+        
+        
+        
+        @JavascriptInterface
+        public boolean isSandboxEnabled() {
+            return ApprovalPolicy.sandboxEnabled(MainActivity.this);
+        }
+
+        
+        @JavascriptInterface
+        public boolean isA11yKeepAliveEnabled() {
+            return A11yKeepAlive.enabled(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public boolean setA11yKeepAliveEnabled(boolean enabled) {
+            FullActionLog.log(MainActivity.this, "PERM",
+                    "权限管理引擎切换请求 -> " + enabled);
+            if (enabled) {
+                try {
+                    
+                    
+                    if (checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS)
+                            != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        Toast.makeText(MainActivity.this,
+                                "需要先启动内置特权（会自动授予修改系统设置权限）",
+                                Toast.LENGTH_LONG).show();
+                        return false;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            A11yKeepAlive.setEnabled(MainActivity.this, enabled);
+            if (enabled) {
+                try {
+                    startService(new android.content.Intent(MainActivity.this, PhoenixProbeService.class));
+                } catch (Throwable ignored) {
+                }
+                new Thread(() -> A11yKeepAlive.ensure(MainActivity.this)).start();
+            }
+            return true;
+        }
+
+        
+
+
+
+
+        @JavascriptInterface
+        public String repairOfficialStellar() {
+            return OfficialStellarRepair.repair(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void setSandboxEnabled(boolean enabled) {
+            ApprovalPolicy.setSandboxEnabled(MainActivity.this, enabled);
+            Log.d("MainActivity", "金龙引擎Pro沙箱: " + (enabled ? "开" : "关"));
+            FullActionLog.log(MainActivity.this, "SETTING", "金龙引擎Pro沙箱 -> " + enabled);
         }
 
         
@@ -3778,27 +4800,22 @@ private boolean hasAppListAccess() {
         @JavascriptInterface
         public void setShakeTriggerEnabled(boolean enabled) {
             SharedPreferences prefs = getSharedPreferences("shield_prefs", MODE_PRIVATE);
-            final boolean changed = prefs.getBoolean("shake_trigger_on", false) != enabled;
-            SharedPreferences.Editor ed = prefs.edit().putBoolean("shake_trigger_on", enabled);
-            
-            
-            if (changed) {
-                ed.putBoolean("user_shake_trigger_on", enabled)
-                        .putBoolean("trigger_mode_user_set", true);
-                try {
-                    CrashLogger.event("[逃生] 用户切换触发方式：摇一摇=" + enabled);
-                } catch (Throwable ignored) {}
-            }
-            ed.apply();
+            prefs.edit().putBoolean("shake_trigger_on", enabled).commit();
             Log.d("MainActivity", "摇动触发开关: " + enabled);
+            FullActionLog.log(MainActivity.this, "SETTING", "摇一摇触发 -> " + enabled);
             
-            boolean protectOn = prefs.getBoolean("protect_on", false);
-            if (!protectOn) return;
-            
-            if (enabled && !isServiceRunning(ProtectService.class)) {
-                Intent intent = new Intent(MainActivity.this, ProtectService.class);
-                ContextCompat.startForegroundService(MainActivity.this, intent);
+            boolean guardOn = ProtectService.isRealTimeGuardOn(MainActivity.this);
+            if (enabled && !guardOn) {
+                Toast.makeText(MainActivity.this,
+                        "需要先开启实时守护，紧急逃生才会生效", Toast.LENGTH_SHORT).show();
             }
+            
+            if (enabled && guardOn && !isServiceRunning(ProtectService.class)) {
+                Intent intent = new Intent(MainActivity.this, ProtectService.class);
+                ProtectService.startCompat(MainActivity.this, intent);
+            }
+            
+            refreshGuardService();
         }
 
         @JavascriptInterface
@@ -3818,6 +4835,7 @@ private boolean hasAppListAccess() {
             getSharedPreferences("shield_prefs", MODE_PRIVATE)
                     .edit().putInt("shake_sensitivity", lv).apply();
             Log.d("MainActivity", "摇一摇力度档位: " + lv);
+            FullActionLog.log(MainActivity.this, "SETTING", "摇一摇力度档位 -> " + lv);
         }
 
         @JavascriptInterface
@@ -3827,20 +4845,255 @@ private boolean hasAppListAccess() {
         }
 
         
+        @JavascriptInterface
+        public void setShakeCustomThreshold(double value) {
+            float v = (float) value;
+            if (Float.isNaN(v) || Float.isInfinite(v)) v = ProtectService.SHAKE_CUSTOM_DEFAULT;
+            if (v < ProtectService.SHAKE_CUSTOM_MIN) v = ProtectService.SHAKE_CUSTOM_MIN;
+            if (v > ProtectService.SHAKE_CUSTOM_MAX) v = ProtectService.SHAKE_CUSTOM_MAX;
+            getSharedPreferences("shield_prefs", MODE_PRIVATE)
+                    .edit().putFloat("shake_custom_threshold", v).apply();
+            Log.d("MainActivity", "摇一摇自定义力度值: " + v);
+            FullActionLog.log(MainActivity.this, "SETTING", "摇一摇自定义力度值 -> " + v);
+        }
+
+        @JavascriptInterface
+        public float getShakeCustomThreshold() {
+            return ProtectService.readShakeCustomThreshold(
+                    getSharedPreferences("shield_prefs", MODE_PRIVATE));
+        }
+
+        
+        
         
         
         
         @JavascriptInterface
         public void setAutoBlockEnabled(boolean enabled) {
-            getSharedPreferences("shield_prefs", MODE_PRIVATE)
-                    .edit().putBoolean("auto_block_on", enabled).apply();
+            
+            enabled = true;
+            SharedPreferences prefs = getSharedPreferences("shield_prefs", MODE_PRIVATE);
+            prefs.edit().putBoolean("auto_block_on", enabled).apply();
             Log.d("MainActivity", "自动拦截开关: " + enabled);
+
+            boolean protectOn = prefs.getBoolean("protect_on", false);
+            boolean shakeOn = prefs.getBoolean("shake_trigger_on", false);
+            boolean volumeOn = prefs.getBoolean("volume_trigger_on", false);
+
+            if (enabled) {
+                
+                
+                try {
+                    Intent pi = new Intent(MainActivity.this, ProtectService.class)
+                            .setAction(ProtectService.ACTION_REFRESH);
+                    if (isServiceRunning(ProtectService.class)) {
+                        MainActivity.this.startService(pi);
+                    } else {
+                        ProtectService.startCompat(MainActivity.this, pi);
+                    }
+                    if (protectOn) {
+                        if (!isServiceRunning(ForegroundService.class)) {
+                            ContextCompat.startForegroundService(MainActivity.this,
+                                    new Intent(MainActivity.this, ForegroundService.class));
+                        }
+                    } else {
+                        
+                        try {
+                            stopService(new Intent(MainActivity.this, ForegroundService.class));
+                        } catch (Throwable ignored) {}
+                    }
+                    KeepAliveAlarm.schedule(MainActivity.this);
+                } catch (Throwable tr) {
+                    Log.w("MainActivity", "开启自动拦截时拉起服务失败", tr);
+                }
+            } else if (!protectOn && !shakeOn && !volumeOn) {
+                
+                try {
+                    stopService(new Intent(MainActivity.this, ProtectService.class));
+                } catch (Throwable ignored) {}
+                try {
+                    stopService(new Intent(MainActivity.this, ForegroundService.class));
+                } catch (Throwable ignored) {}
+                KeepAliveAlarm.cancel(MainActivity.this);
+            }
+            refreshGuardService();
         }
 
         @JavascriptInterface
         public boolean getAutoBlockEnabled() {
-            return getSharedPreferences("shield_prefs", MODE_PRIVATE)
-                    .getBoolean("auto_block_on", true);
+            
+            return true;
+        }
+
+        
+        
+        
+        
+        @JavascriptInterface
+        public String getAutoBlockMode() {
+            String mode = getSharedPreferences("shield_prefs", MODE_PRIVATE)
+                    .getString("auto_block_mode", "direct");
+            return "confirm".equals(mode) ? "confirm" : "direct";
+        }
+
+        @JavascriptInterface
+        public void setAutoBlockMode(String mode) {
+            String normalized = "confirm".equals(mode) ? "confirm" : "direct";
+            getSharedPreferences("shield_prefs", MODE_PRIVATE)
+                    .edit().putString("auto_block_mode", normalized).apply();
+            Log.d("MainActivity", "自动拦截方式: " + normalized);
+            refreshGuardService();
+        }
+
+        
+        
+        
+        
+        
+        
+        
+        @JavascriptInterface
+        public String getFrozenApps() {
+            org.json.JSONArray arr = new org.json.JSONArray();
+            try {
+                
+                
+                
+                String out = StellarUtils.runCommand(
+                        "cat /data/local/tmp/youlong_frozen_list.txt 2>/dev/null; "
+                                + "echo '---DISABLED---'; "
+                                + "pm list packages -d 2>/dev/null",
+                        5000);
+                if (out == null || out.startsWith("ERROR:")) return arr.toString();
+                
+                
+                java.util.LinkedHashSet<String> candidates = new java.util.LinkedHashSet<>();
+                String current = null;
+                boolean inDisabled = false;
+                for (String line : out.split("\\r?\\n")) {
+                    String t = line == null ? "" : line.trim();
+                    if (t.isEmpty()) continue;
+                    if ("---SUSPENDED---".equals(t)) { inDisabled = false; current = null; continue; }
+                    if ("---DISABLED---".equals(t)) { inDisabled = true; current = null; continue; }
+                    if (inDisabled) {
+                        
+                        if (t.startsWith("package:")) {
+                            candidates.add(t.substring("package:".length()).trim());
+                        }
+                        continue;
+                    }
+                    if (t.startsWith("Package [")) {
+                        int s = t.indexOf('[');
+                        int e = t.indexOf(']', s + 1);
+                        current = e > s ? t.substring(s + 1, e).trim() : null;
+                        continue;
+                    }
+                    if (t.startsWith("User 0:") && t.contains("suspended=true")) {
+                        if (current != null) candidates.add(current);
+                        continue;
+                    }
+                    
+                    if (t.matches("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+")) candidates.add(t);
+                }
+                java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
+                for (String pkg : candidates) {
+                    if (pkg.isEmpty() || !seen.add(pkg)) continue;
+                    String label = pkg;
+                    try {
+                        android.content.pm.PackageManager pm = getPackageManager();
+                        android.content.pm.ApplicationInfo ai = pm.getApplicationInfo(
+                                pkg, android.content.pm.PackageManager.MATCH_DISABLED_COMPONENTS);
+                        
+                        if ((ai.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+                                && (ai.flags & android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0) {
+                            continue;
+                        }
+                        CharSequence cs = pm.getApplicationLabel(ai);
+                        if (cs != null && cs.length() > 0) label = cs.toString();
+                    } catch (Throwable ignored) {
+                        
+                        continue;
+                    }
+                    org.json.JSONObject o = new org.json.JSONObject();
+                    o.put("pkg", pkg);
+                    o.put("label", label);
+                    arr.put(o);
+                }
+            } catch (Throwable tr) {
+                Log.w("MainActivity", "读取冻结列表失败", tr);
+            }
+            return arr.toString();
+        }
+
+        
+
+
+
+
+        @JavascriptInterface
+        public boolean uninstallFrozenApp(String pkg) {
+            if (pkg == null || !pkg.matches("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+")) return false;
+            try {
+                String out = StellarUtils.runCommand("pm uninstall --user 0 " + pkg, 15000);
+                Log.d("MainActivity", "冻结管理卸载 " + pkg + ": " + out);
+                if (out != null && out.toLowerCase().contains("success")) {
+                    try {
+                        StellarUtils.runCommand("F=/data/local/tmp/youlong_frozen_list.txt; "
+                                + "if [ -f \"$F\" ]; then awk -v p='" + pkg + "' '$0 != p' \"$F\" > \"$F.tmp\" "
+                                + "&& mv \"$F.tmp\" \"$F\"; fi; echo OK", 8000);
+                    } catch (Throwable ignored) {
+                    }
+                    return true;
+                }
+            } catch (Throwable tr) {
+                Log.w("MainActivity", "冻结管理内置卸载失败: " + pkg, tr);
+            }
+            
+            try {
+                Intent i = new Intent(Intent.ACTION_DELETE,
+                        android.net.Uri.parse("package:" + pkg));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+            } catch (Throwable tr) {
+                Log.w("MainActivity", "打开系统卸载界面失败: " + pkg, tr);
+            }
+            return false;
+        }
+
+        @JavascriptInterface
+        public boolean unfreezeApp(String pkg) {
+            if (pkg == null || !pkg.matches("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+")) return false;
+            try {
+                String cmd = "F=/data/local/tmp/youlong_frozen_list.txt; "
+                        + "if [ -f \"$F\" ]; then "
+                        + "awk -v p='" + pkg + "' '$0 != p' \"$F\" > \"$F.tmp\" 2>/dev/null "
+                        + "&& mv \"$F.tmp\" \"$F\"; fi; "
+                        + "pm enable --user 0 " + pkg + " >/dev/null 2>&1; "
+                        + "pm unsuspend --user 0 " + pkg + " >/dev/null 2>&1; echo OK";
+                String out = StellarUtils.runCommand(cmd, 10000);
+                Log.d("MainActivity", "解冻 " + pkg + ": " + out);
+                return out != null && !out.startsWith("ERROR:");
+            } catch (Throwable tr) {
+                Log.w("MainActivity", "解冻失败: " + pkg, tr);
+                return false;
+            }
+        }
+
+        
+
+
+
+        private void refreshGuardService() {
+            try {
+                if (!isServiceRunning(ProtectService.class)) return;
+                Intent i = new Intent(MainActivity.this, ProtectService.class);
+                i.setAction(ProtectService.ACTION_REFRESH);
+                
+                
+                MainActivity.this.startService(i);
+            } catch (Throwable tr) {
+                Log.w("MainActivity", "刷新守护服务状态失败", tr);
+            }
         }
 
         @JavascriptInterface
@@ -3848,34 +5101,337 @@ private boolean hasAppListAccess() {
             
             Intent si = new Intent(MainActivity.this, ProtectService.class);
             si.setAction("com.youlong.hd.SHAKE_TRIGGER");
-            ContextCompat.startForegroundService(MainActivity.this, si);
+            ProtectService.startCompat(MainActivity.this, si);
+        }
+
+        
+        
+        
+
+        
+        @JavascriptInterface
+        public boolean isRootProxyFakeMode() {
+            try {
+                return RootProxy.isFakeMode(MainActivity.this);
+            } catch (Throwable t) {
+                return false;
+            }
+        }
+
+        
+        @JavascriptInterface
+        public void jsLog(String msg) {
+            try {
+                android.util.Log.i("YLJS", String.valueOf(msg));
+            } catch (Throwable ignored) {
+            }
+        }
+
+        
+        
+        
+
+        
+        @JavascriptInterface
+        public String getNoRootGuardState() {
+            try {
+                
+                com.youlong.hd.noroot.NoRootGuard.ensureRunning(MainActivity.this);
+                return com.youlong.hd.noroot.NoRootGuard.stateJson(MainActivity.this);
+            } catch (Throwable t) {
+                return "{}";
+            }
+        }
+
+        
+        @JavascriptInterface
+        public int getNoRootTier() {
+            try {
+                return com.youlong.hd.noroot.NoRootPolicy.tier(MainActivity.this);
+            } catch (Throwable t) {
+                return 2;
+            }
+        }
+
+        @JavascriptInterface
+        public void setNoRootTier(final int tier) {
+            try {
+                com.youlong.hd.noroot.NoRootPolicy.setTier(MainActivity.this, tier);
+                
+                com.youlong.hd.noroot.NoRootPolicy.setArmed(MainActivity.this, tier > 0);
+            } catch (Throwable ignored) {
+            }
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        if (tier <= 0) {
+                            
+                            com.youlong.hd.noroot.NoRootGuard.stopAndRestore(MainActivity.this);
+                        } else {
+                            com.youlong.hd.noroot.NoRootGuard.ensureRunning(MainActivity.this);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }, "yl-noroot-tier").start();
+        }
+
+        
+        @JavascriptInterface
+        public String getNoRootGuardedList() {
+            try {
+                return com.youlong.hd.noroot.NoRootGuard.listJson(MainActivity.this);
+            } catch (Throwable t) {
+                return "[]";
+            }
+        }
+
+        
+        @JavascriptInterface
+        public boolean restoreNoRootScript(final String path) {
+            try {
+                if (path == null || path.isEmpty()) return false;
+                return com.youlong.hd.noroot.NoRootGuard.restore(MainActivity.this, path);
+            } catch (Throwable t) {
+                return false;
+            }
+        }
+
+        
+        @JavascriptInterface
+        public int restoreAllNoRootScripts() {
+            try {
+                return com.youlong.hd.noroot.NoRootGuard.restoreAll(MainActivity.this);
+            } catch (Throwable t) {
+                return 0;
+            }
+        }
+
+        
+        @JavascriptInterface
+        public boolean isDeveloperMode() {
+            try {
+                return getSharedPreferences("shield_prefs", MODE_PRIVATE)
+                        .getBoolean("developer_mode", false);
+            } catch (Throwable t) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public boolean enableDeveloperMode() {
+            try {
+                getSharedPreferences("shield_prefs", MODE_PRIVATE)
+                        .edit().putBoolean("developer_mode", true).apply();
+                RuntimeEventLog.log(MainActivity.this, "APP", "进入开发者状态");
+                return true;
+            } catch (Throwable t) {
+                return false;
+            }
+        }
+
+        
+
+        @JavascriptInterface
+        public String getNoRootScanPaths() {
+            try {
+                org.json.JSONObject o = new org.json.JSONObject();
+                int custom = com.youlong.hd.noroot.NoRootGuard.customPaths(MainActivity.this).size();
+                o.put("custom", custom);
+                o.put("root", "/storage/emulated/0");
+                o.put("defaults", new org.json.JSONArray()
+                        .put("我的文件").put("下载").put("Download"));
+                return o.toString();
+            } catch (Throwable t) {
+                return "{}";
+            }
+        }
+
+        
+        @JavascriptInterface
+        public void pickNoRootFolder() {
+            runOnUiThread(() -> {
+                try {
+                    Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                    i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                    startActivityForResult(i, REQ_NO_ROOT_FOLDER);
+                } catch (Throwable t) {
+                    Log.w("MainActivity", "打开无 root 扫描目录选择失败", t);
+                }
+            });
+        }
+
+        
+        @JavascriptInterface
+        public void openRuntimeLog() {
+            runOnUiThread(() -> {
+                try {
+                    startActivity(new Intent(MainActivity.this,
+                            com.youlong.hd.RuntimeLogActivity.class));
+                } catch (Throwable ignored) {
+                }
+            });
+        }
+
+        
+        @JavascriptInterface
+        public String getDeletePolicy() {
+            try {
+                return DeletePolicy.get(MainActivity.this);
+            } catch (Throwable t) {
+                return DeletePolicy.DENY;
+            }
+        }
+
+        
+        @JavascriptInterface
+        public String getDeletePolicyDesc() {
+            try {
+                return DeletePolicy.describe(MainActivity.this);
+            } catch (Throwable t) {
+                return "拒绝（默认：命中即拦截并审计）";
+            }
+        }
+
+        
+        @JavascriptInterface
+        public boolean setDeletePolicy(String policy) {
+            try {
+                return DeletePolicy.set(MainActivity.this, policy);
+            } catch (Throwable t) {
+                return false;
+            }
+        }
+
+        
+        
+        
+
+        
+        @JavascriptInterface
+        public String getWardenStatus() {
+            try {
+                return com.youlong.hd.warden.WardenCore.summary(MainActivity.this);
+            } catch (Throwable t) {
+                return "Root 卫士 S0（状态不可读）";
+            }
+        }
+
+        
+        @JavascriptInterface
+        public String getRecoveryList() {
+            try {
+                org.json.JSONArray arr = new org.json.JSONArray();
+                for (com.youlong.hd.warden.RecoveryCenter.Record r
+                        : com.youlong.hd.warden.RecoveryCenter.list(MainActivity.this)) {
+                    org.json.JSONObject o = new org.json.JSONObject();
+                    o.put("id", r.id);
+                    o.put("op", r.op);
+                    o.put("pkg", r.pkg);
+                    o.put("label", r.label);
+                    o.put("ts", r.ts);
+                    o.put("restored", r.restored);
+                    o.put("text", r.text());
+                    arr.put(o);
+                }
+                return arr.toString();
+            } catch (Throwable t) {
+                return "[]";
+            }
+        }
+
+        
+        @JavascriptInterface
+        public void restoreRecovery(final String id) {
+            new Thread(() -> {
+                String msg;
+                try {
+                    msg = com.youlong.hd.warden.RecoveryCenter.restore(MainActivity.this, id);
+                } catch (Throwable t) {
+                    msg = "恢复失败：" + t;
+                }
+                final String f = msg;
+                runOnUiThread(() -> {
+                    try {
+                        Toast.makeText(MainActivity.this, f, Toast.LENGTH_LONG).show();
+                    } catch (Throwable ignored) {
+                    }
+                    try {
+                        webView.evaluateJavascript("onRecoveryResult("
+                                + org.json.JSONObject.quote(f) + ")", null);
+                    } catch (Throwable ignored) {
+                    }
+                });
+            }, "yl-recovery").start();
+        }
+
+        
+
+
+
+
+
+
+        @JavascriptInterface
+        public String restoreManagerAuth() {
+            try {
+                boolean ok = com.youlong.hd.shield.ShieldCore.disable(MainActivity.this);
+                return ok ? "已从备份还原管理器授权表（护盾核心已停用）"
+                        : "还原失败：没有可用备份，或当前管理器不支持还原";
+            } catch (Throwable t) {
+                return "还原异常：" + t;
+            }
         }
     }
 
     
 
-    
+
+
+
+
+
+
+
+
     private final Stellar.OnBinderReceivedListener stellarBinderReceivedListener = () -> {
         runOnUiThread(() -> {
             if (isStellarAvailable()) {
-                Toast.makeText(MainActivity.this, "特权服务已连接", Toast.LENGTH_SHORT).show();
+                StellarHealth.onBinderRestored(getApplicationContext());
+                
+                
+                WhitelistActivity.syncToStellarAsync(getApplicationContext());
+                
+                
+                try {
+                    SelfDefense.ensureRunning(getApplicationContext());
+                } catch (Throwable tr) {
+                    android.util.Log.w("MainActivity", "启动自保 watchdog 失败", tr);
+                }
+
+                
+                
+                ServerRestartManager.checkAsync(getApplicationContext());
             }
         });
     };
 
     
     private final Stellar.OnBinderDeadListener stellarBinderDeadListener = () -> {
-        runOnUiThread(() -> {
-            Toast.makeText(MainActivity.this, "特权服务已断开，请重新启动", Toast.LENGTH_LONG).show();
-        });
+        
+        StellarHealth.onBinderDead(this);
     };
 
     
+
+
     private void initStellar() {
         
-        //        StellarProvider.Companion.enableMultiProcessSupport(false);
         
-        //
+        
+        
         
         
         
@@ -3889,19 +5445,43 @@ private boolean hasAppListAccess() {
         
         Stellar.INSTANCE.addBinderReceivedListener(stellarBinderReceivedListener, null);
         Stellar.INSTANCE.addBinderDeadListener(stellarBinderDeadListener, null);
+
+        
+        if (isStellarAvailable()) {
+            try {
+                SelfDefense.ensureRunning(getApplicationContext());
+            } catch (Throwable tr) {
+                android.util.Log.w("MainActivity", "启动自保 watchdog 失败", tr);
+            }
+            ServerRestartManager.checkAsync(getApplicationContext());
+        }
     }
 
     
+
+
+
+
+
+
+
     private boolean isStellarAvailable() {
         return Stellar.INSTANCE.pingBinder();
     }
 
     
+
+
+
+
+
     private boolean hasStellarPermission() {
         return Stellar.INSTANCE.checkSelfPermission("stellar");
     }
 
     
+
+
     private void requestStellarPermission() {
         if (!isStellarAvailable()) {
             runOnUiThread(() -> {
@@ -3919,6 +5499,12 @@ private boolean hasAppListAccess() {
     }
 
     
+
+
+
+
+
+
     @SuppressLint("SetTextI18n")
     private String runStellarCommand(final String command, long timeoutMs) {
         final StringBuilder stdout = new StringBuilder();
@@ -4036,6 +5622,8 @@ private boolean hasAppListAccess() {
     }
 
     
+
+
     public class StellarBridge {
         @JavascriptInterface
         public String getInstalledApps() {
@@ -4095,18 +5683,36 @@ private boolean hasAppListAccess() {
         }
 
         
+
+
+
+
+
+
+
+
+
+
+
+
+
         @JavascriptInterface
         public boolean isShizukuReady() {
             return isStellarReady();
         }
 
         
+
+
         @JavascriptInterface
         public String getShizukuServiceStatus() {
             return getServiceStatus();
         }
 
         
+
+
+
         @JavascriptInterface
         public void requestPermission() {
             runOnUiThread(() -> {
@@ -4134,13 +5740,8 @@ private boolean hasAppListAccess() {
 
     
     private void cancelKeepAliveAlarm() {
-        Intent keepIntent = new Intent(this, KeepAliveReceiver.class);
-        PendingIntent keepPi = PendingIntent.getBroadcast(this, 0, keepIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        AlarmManager am = (AlarmManager) getSystemService(ALARM_SERVICE);
-        if (am != null) {
-            am.cancel(keepPi);
-            Log.d("MainActivity", "保活闹钟已取消");
-        }
+        
+        
+        KeepAliveAlarm.cancel(this);
     }
 }

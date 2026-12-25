@@ -8,6 +8,7 @@ import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.Socket
+import java.net.SocketException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import javax.net.ssl.SSLSocket
@@ -148,6 +149,11 @@ private class PairingContext private constructor(private val nativePtr: Long) {
             return if (nativePtr != 0L) PairingContext(nativePtr) else null
         }
 
+        fun createServer(password: ByteArray): PairingContext? {
+            val nativePtr = nativeConstructor(false, password)
+            return if (nativePtr != 0L) PairingContext(nativePtr) else null
+        }
+
         @JvmStatic
         private external fun nativeConstructor(isClient: Boolean, password: ByteArray): Long
     }
@@ -166,13 +172,23 @@ class AdbPairingClient(private val host: String, private val port: Int, private 
     private lateinit var socket: Socket
     private lateinit var inputStream: DataInputStream
     private lateinit var outputStream: DataOutputStream
+    private val transportLock = Any()
+    @Volatile
+    private var closed = false
+    @Volatile
+    private var sslSocketRef: SSLSocket? = null
 
     private val peerInfo: PeerInfo = PeerInfo(PeerInfo.Type.ADB_RSA_PUB_KEY.value, key.adbPublicKey)
     private lateinit var pairingContext: PairingContext
+    private var contextDestroyed = false
     private var state: State = State.Ready
+    @Volatile
+    var onVerified: (() -> Unit)? = null
 
     fun start(): Boolean {
+        if (isClosed()) throw SocketException("pairing client closed")
         setupTlsConnection()
+        if (isClosed()) throw SocketException("pairing client closed")
 
         state = State.ExchangingMsgs
 
@@ -189,19 +205,36 @@ class AdbPairingClient(private val host: String, private val port: Int, private 
         }
 
         state = State.Stopped
+        runCatching { onVerified?.invoke() }
         return true
     }
 
     private fun setupTlsConnection() {
-        socket = Socket()
-        socket.tcpNoDelay = true
-        socket.soTimeout = 30000
-        socket.connect(java.net.InetSocketAddress(host, port), 10000)
+        val raw = Socket()
+        synchronized(transportLock) {
+            if (closed) {
+                raw.close()
+                throw SocketException("pairing client closed before connect")
+            }
+            socket = raw
+        }
+        raw.tcpNoDelay = true
+        raw.soTimeout = 30000
+        raw.connect(java.net.InetSocketAddress(host, port), 10000)
+        if (isClosed()) throw SocketException("pairing client closed during connect")
 
         val sslContext = key.sslContext
-        val sslSocket = sslContext.socketFactory.createSocket(socket, host, port, true) as SSLSocket
+        val sslSocket = sslContext.socketFactory.createSocket(raw, host, port, true) as SSLSocket
+        synchronized(transportLock) {
+            if (closed) {
+                sslSocket.close()
+                throw SocketException("pairing client closed before handshake")
+            }
+            sslSocketRef = sslSocket
+        }
         sslSocket.soTimeout = 30000
         sslSocket.startHandshake()
+        if (isClosed()) throw SocketException("pairing client closed during handshake")
         Log.d(TAG, "握手成功")
 
         inputStream = DataInputStream(sslSocket.inputStream)
@@ -279,14 +312,38 @@ class AdbPairingClient(private val host: String, private val port: Int, private 
         return true
     }
 
-    override fun close() {
-        runCatching { inputStream.close() }
-        runCatching { outputStream.close() }
-        runCatching { socket.close() }
+    private fun isClosed(): Boolean = closed
 
-        if (state != State.Ready) {
-            pairingContext.destroy()
+    /** 仅主线程取消时调用：打断阻塞 I/O，但不销毁工作线程可能仍在使用的 native 上下文。 */
+    fun abort() {
+        val ssl: SSLSocket?
+        val raw: Socket?
+        synchronized(transportLock) {
+            closed = true
+            ssl = sslSocketRef
+            raw = if (::socket.isInitialized) socket else null
         }
+        runCatching { ssl?.close() }
+        runCatching { raw?.close() }
+    }
+
+    override fun close() {
+        // close() 由拥有 start() 的工作线程在 finally/use 中调用；此处销毁 native 上下文不会与 native 调用并发。
+        abort()
+        if (::outputStream.isInitialized) runCatching { outputStream.close() }
+        if (::inputStream.isInitialized) runCatching { inputStream.close() }
+        runCatching { sslSocketRef?.close() }
+        if (::socket.isInitialized) runCatching { socket.close() }
+        destroyContextOnce()
+    }
+
+    private fun destroyContextOnce() {
+        val context = synchronized(this) {
+            if (contextDestroyed || !::pairingContext.isInitialized) return
+            contextDestroyed = true
+            pairingContext
+        }
+        runCatching { context.destroy() }
     }
 
     companion object {
@@ -300,3 +357,103 @@ class AdbPairingClient(private val host: String, private val port: Int, private 
     }
 }
 
+
+/**
+ * PHOENIX ADB fake pairing server。
+ *
+ * 协议与上面的 AdbPairingClient 完全对称：
+ *   client -> SPAKE2 msg -> server
+ *   server -> SPAKE2 msg -> client
+ *   client -> PEER_INFO -> server
+ *   server -> PEER_INFO -> client
+ *
+ * TLS 通道由调用方用 AdbKey.serverSslContext 建立并握手。
+ */
+object AdbPairingServer {
+
+    @JvmStatic
+    fun serve(socket: javax.net.ssl.SSLSocket, pairCode: String, devicePublicKey: ByteArray): Boolean {
+        var pairingContext: PairingContext? = null
+        try {
+            val inputStream = DataInputStream(socket.inputStream)
+            val outputStream = DataOutputStream(socket.outputStream)
+
+            val exported = Conscrypt.exportKeyingMaterial(
+                socket, kExportedKeyLabel, null, kExportedKeySize
+            )
+            val pairCodeBytes = pairCode.toByteArray()
+            val passwordBytes = ByteArray(pairCodeBytes.size + exported.size)
+            pairCodeBytes.copyInto(passwordBytes)
+            exported.copyInto(passwordBytes, pairCodeBytes.size)
+
+            val context = PairingContext.createServer(passwordBytes) ?: return false
+            pairingContext = context
+
+            // 1. 收客户端 SPAKE2，再回服务端 SPAKE2。
+            val clientHeader = readServerHeader(inputStream) ?: return false
+            if (clientHeader.type != PairingPacketHeader.Type.SPAKE2_MSG.value) return false
+            val clientMessage = ByteArray(clientHeader.payload)
+            inputStream.readFully(clientMessage)
+
+            val ownMessage = context.msg
+            writeServerHeader(
+                outputStream,
+                PairingPacketHeader(
+                    kCurrentKeyHeaderVersion,
+                    PairingPacketHeader.Type.SPAKE2_MSG.value,
+                    ownMessage.size
+                ),
+                ownMessage
+            )
+
+            if (!context.initCipher(clientMessage)) return false
+
+            // 2. 收客户端 encrypted peer info。
+            val peerHeader = readServerHeader(inputStream) ?: return false
+            if (peerHeader.type != PairingPacketHeader.Type.PEER_INFO.value) return false
+            val theirPeer = ByteArray(peerHeader.payload)
+            inputStream.readFully(theirPeer)
+            if (context.decrypt(theirPeer) == null) return false
+
+            // 3. 回服务端 encrypted peer info（内容对 PHOENIX 只用于日志）。
+            val buf = ByteBuffer.allocate(kMaxPeerInfoSize).order(ByteOrder.BIG_ENDIAN)
+            PeerInfo(PeerInfo.Type.ADB_RSA_PUB_KEY.value, devicePublicKey).writeTo(buf)
+            val encryptedPeer = context.encrypt(buf.array()) ?: return false
+            writeServerHeader(
+                outputStream,
+                PairingPacketHeader(
+                    kCurrentKeyHeaderVersion,
+                    PairingPacketHeader.Type.PEER_INFO.value,
+                    encryptedPeer.size
+                ),
+                encryptedPeer
+            )
+
+            return true
+        } catch (_: Throwable) {
+            return false
+        } finally {
+            runCatching { pairingContext?.destroy() }
+        }
+    }
+
+    private fun readServerHeader(inputStream: DataInputStream): PairingPacketHeader? {
+        val bytes = ByteArray(kPairingPacketHeaderSize)
+        inputStream.readFully(bytes)
+        return PairingPacketHeader.readFrom(
+            ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN)
+        )
+    }
+
+    private fun writeServerHeader(
+        outputStream: DataOutputStream,
+        header: PairingPacketHeader,
+        payload: ByteArray
+    ) {
+        val buffer = ByteBuffer.allocate(kPairingPacketHeaderSize).order(ByteOrder.BIG_ENDIAN)
+        header.writeTo(buffer)
+        outputStream.write(buffer.array())
+        outputStream.write(payload)
+        outputStream.flush()
+    }
+}

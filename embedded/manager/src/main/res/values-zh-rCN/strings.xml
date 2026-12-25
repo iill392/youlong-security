@@ -318,6 +318,7 @@
     <string name="wireless_debugging_pairing_channel">无线调试配对</string>
     <string name="pairing_alert_channel">配对提醒</string>
     <string name="searching_pairing_service">正在搜索配对服务</string>
+    <string name="searching_pairing_port">正在扫描端口</string>
     <string name="pairing_success">配对成功</string>
     <string name="searching_connect_service">正在搜索连接服务...</string>
     <string name="pairing_failed_retrying">配对失败，正在重试...</string>
@@ -355,6 +356,8 @@
     <string name="boot_start_connect_failed">ADB 连接失败，重试中…</string>
     <string name="boot_start_prepare_tcpip_failed">ADB TCP/IP 准备失败，正在重试…</string>
     <string name="boot_start_binder_timeout">服务启动超时，重试中…</string>
+    <string name="boot_start_repair_needed">无线调试授权可能已失效，点此打开并重新配对</string>
+    <string name="boot_start_repair_action">重新配对</string>
 
     <string name="boot_script_install_success">开机脚本创建成功</string>
     <string name="boot_script_install_failed">创建开机脚本失败: %s</string>
@@ -394,7 +397,7 @@
     <string name="command_guard_reason_label">拦截原因</string>
     <string name="command_guard_command_label">命令内容</string>
     <string name="command_guard_ok">好的</string>
-    <string name="command_guard_allow_once">允许一次</string>
+    <string name="command_guard_allow_once">允许</string>
     <!-- 2026-10-23（用户需求）：只记住「这个应用 + 这条指令」，换指令仍会询问 -->
     <string name="command_guard_allow_always">始终允许（此应用执行这条指令不再询问）</string>
     <string name="command_guard_deny">拒绝</string>
@@ -411,7 +414,7 @@
     <string name="command_guard_policy_score">行为链评分：%1$d</string>
     <string name="command_guard_policy_script_label">脚本预览</string>
     <string name="command_guard_policy_allow_always">始终允许该能力</string>
-    <string name="command_guard_policy_allow_once">允许一次</string>
+    <string name="command_guard_policy_allow_once">允许</string>
     <string name="command_guard_policy_deny">拒绝</string>
 
     <!-- ==================================================================

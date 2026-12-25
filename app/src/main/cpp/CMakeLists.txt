@@ -3,6 +3,14 @@ cmake_minimum_required(VERSION 3.22.1)
 
 project("nativecrypto")
 
+# 2026-12-01：Android 15/16 的 16KB 页设备会拒绝加载 PT_LOAD align=0x1000
+# 的 .so（dlopen 失败 → JNI 未注册 → UnsatisfiedLinkError）。NDK r27 这里
+# 显式按 16KB 对齐所有自编译 native 库，不能依赖默认值。
+add_link_options(
+        "-Wl,-z,max-page-size=16384"
+        "-Wl,-z,common-page-size=16384"
+)
+
 # 纯 C/C++ 自实现加密核心（SHA-256 / AES-256 / GCM），零外部依赖
 set(CMAKE_CXX_STANDARD 11)
 
